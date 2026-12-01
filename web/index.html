@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>koi-grain</title>
+<link rel="icon" href="data:,">
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #0a1a20;
+        --paper: #f2e6cf;
+        --dim: #8fa6a3;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #071216;
+        color: var(--paper);
+        font:
+          14px/1.5 ui-monospace,
+          "SFMono-Regular",
+          Menlo,
+          Consolas,
+          monospace;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+        letter-spacing: 0.04em;
+      }
+      p {
+        margin: 0 0 12px;
+        color: var(--dim);
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 7;
+        border-radius: 6px;
+        background: #0f2a31;
+        cursor: crosshair;
+        touch-action: manipulation;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        align-items: center;
+        margin: 14px 0;
+      }
+      .group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      button,
+      select {
+        font: inherit;
+        color: var(--paper);
+        background: #10262c;
+        border: 1px solid #24444b;
+        border-radius: 4px;
+        padding: 4px 10px;
+        cursor: pointer;
+      }
+      button[aria-pressed="true"] {
+        background: var(--paper);
+        color: var(--ink);
+        border-color: var(--paper);
+      }
+      label {
+        color: var(--dim);
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      #info {
+        min-height: 1.5em;
+      }
+      footer {
+        margin-top: 28px;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      footer a {
+        color: var(--paper);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>koi-grain</h1>
+      <p id="info">Loading the koi…</p>
+      <canvas
+        id="pond"
+        aria-label="A pixel-art koi, drawn from GitHub activity, swims in a grainy pond. Click the water to make ripples."
+      ></canvas>
+      <div class="controls">
+        <div class="group" id="effects" role="group" aria-label="Effect"></div>
+        <label
+          >body
+          <select id="body"></select
+        ></label>
+        <label
+          >cell
+          <input id="cell" type="range" min="2" max="12" step="1" value="3"
+        /></label>
+        <label
+          >grain
+          <input
+            id="grain"
+            type="range"
+            min="0"
+            max="0.25"
+            step="0.01"
+            value="0.02"
+        /></label>
+      </div>
+      <footer>
+        The koi comes from
+        <a href="https://github.com/yalongwastaken/git-koi">git-koi</a> by
+        Anthony Yalong (MIT): its languages color it, its contributions grow it,
+        its streaks mark it, and the last day decides how it swims. The grain
+        and dither look is inspired by
+        <a href="https://grainrad.com">grainrad.com</a>. The renderer is
+        original code.
+      </footer>
+    </main>
+    <script type="module">
+      import { mountKoi, EFFECTS } from "./koi-grain.js";
+      const params = new URLSearchParams(location.search);
+      const info = document.getElementById("info");
+      const koi = await mountKoi(document.getElementById("pond"), {
+        // Without a URL parameter, each load shows a new effect and a random body.
+        effect: params.get("effect") ?? "random",
+        body: params.get("body") ?? "random",
+        onInfo(facts) {
+          const languages = facts.languages
+            .map((l) => `${l.name} ${Math.round(l.share * 100)}%`)
+            .join(", ");
+          info.textContent =
+            `Koi of tonywonguf on ${facts.observed_on}: ${facts.total_contributions} contributions, ` +
+            `${facts.behavior.replace("-", " ")} today, longest streak ${facts.longest_streak_weeks} weeks. Colors: ${languages}.`;
+        },
+      });
+      window.koi = koi;
+      const effects = document.getElementById("effects");
+      for (const effect of EFFECTS) {
+        const button = document.createElement("button");
+        button.textContent = effect;
+        button.setAttribute(
+          "aria-pressed",
+          String(effect === koi.effect),
+        );
+        button.onclick = () => {
+          for (const other of effects.children)
+            other.setAttribute("aria-pressed", String(other === button));
+          koi.set({ effect });
+        };
+        effects.append(button);
+      }
+      const body = document.getElementById("body");
+      for (const name of Object.keys(koi.manifest.bodies))
+        body.append(new Option(name, name));
+      body.value = koi.body;
+      body.onchange = () => koi.set({ body: body.value });
+      document.getElementById("cell").oninput = (event) =>
+        koi.set({ cell: Number(event.target.value) });
+      document.getElementById("grain").oninput = (event) =>
+        koi.set({ grain: Number(event.target.value) });
+    </script>
+  </body>
+</html>

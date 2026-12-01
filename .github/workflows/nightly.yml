@@ -1,0 +1,131 @@
+# Nightly koi: collect the public snapshot of the account, bake new sheets and
+# commit them when they change. git-koi refreshes its koi at the same time.
+# A pull request run does all steps except the commit. It is the end-to-end test.
+name: nightly koi
+
+on:
+  schedule:
+    - cron: "20 0 * * *"
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-koi-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LOGIN: tonywonguf
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick jq ffmpeg
+          rustup toolchain install stable --profile minimal
+          # The profile animation uses Playwright with the Google Chrome of the runner.
+          npm install --no-save --no-package-lock playwright-core@1.55.0
+          # Ubuntu ships ImageMagick 6 with the command name "convert". bake.sh calls "magick".
+          if ! command -v magick >/dev/null; then
+            mkdir -p "$HOME/bin"
+            printf '#!/bin/sh\nexec convert "$@"\n' > "$HOME/bin/magick"
+            chmod +x "$HOME/bin/magick"
+            echo "$HOME/bin" >> "$GITHUB_PATH"
+          fi
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Tests
+        run: |
+          cargo test --release --quiet
+          node --test tests/*.test.mjs
+
+      - name: Collect the public snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo run --release --quiet -- collect "$LOGIN" > snapshot.new.json
+          jq -e '.account_id and (.contribution_history | length > 0)' snapshot.new.json >/dev/null
+          mv snapshot.new.json web/snapshot.json
+
+      - name: Bake all bodies
+        run: scripts/bake.sh web/snapshot.json --body all
+
+      - name: Make sure that the bake is complete
+        run: |
+          for body in white black asagi tea gold platinum; do
+            test -s "web/koi/$body-swim.webp"
+            jq -e '.grid.phases > 0 and (.rects | length) > 0' "web/koi/$body-swim.json" >/dev/null
+          done
+          jq -e '.bodies | length == 6' web/koi/koi.json >/dev/null
+          git status --short web/
+
+      - name: Commit the new koi
+        if: github.event_name != 'pull_request'
+        run: |
+          if git diff --quiet -- web/; then
+            echo "The koi did not change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add web/
+          git commit -m "Bake the koi of $(date -u +%F)"
+          git push
+
+      - name: Render the profile animation
+        env:
+          CHROMIUM: /usr/bin/google-chrome
+        run: |
+          mkdir -p profile
+          node scripts/profile-koi.mjs profile/koi.webp --date "$(date -u +%F)"
+          test -s profile/koi.webp
+          jq -e '.bytes < 5000000' profile/koi.webp.json >/dev/null
+
+      - name: Test the profile animation
+        if: github.event_name == 'pull_request'
+        env:
+          CHROMIUM: /usr/bin/google-chrome
+        run: node tests/profile.mjs
+
+      # The profile repository keeps the animation on its own branch "koi", with
+      # one commit only. The push replaces that commit each night, so the history
+      # of the profile repository does not grow. The README shows the image from
+      # that branch. The push uses a deploy key of the profile repository. Without
+      # the secret PROFILE_DEPLOY_KEY, the step does nothing.
+      - name: Publish the animation to the profile
+        if: github.event_name != 'pull_request'
+        env:
+          DEPLOY_KEY: ${{ secrets.PROFILE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::notice::The secret PROFILE_DEPLOY_KEY is not set. The animation is not published."
+            exit 0
+          fi
+          key="$RUNNER_TEMP/profile-key"
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          cd profile
+          git init -q -b koi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add koi.webp koi.webp.json
+          git commit -q -m "The koi of $(date -u +%F)"
+          git push -f "git@github.com:$LOGIN/$LOGIN.git" koi
+          rm -f "$key"

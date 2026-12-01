@@ -1,0 +1,72 @@
+{
+  "bodies": {
+    "asagi": {
+      "swim": {
+        "bytes": 66654,
+        "meta": "asagi-swim.json",
+        "src": "asagi-swim.webp"
+      }
+    },
+    "black": {
+      "swim": {
+        "bytes": 63136,
+        "meta": "black-swim.json",
+        "src": "black-swim.webp"
+      }
+    },
+    "gold": {
+      "swim": {
+        "bytes": 64614,
+        "meta": "gold-swim.json",
+        "src": "gold-swim.webp"
+      }
+    },
+    "platinum": {
+      "swim": {
+        "bytes": 59358,
+        "meta": "platinum-swim.json",
+        "src": "platinum-swim.webp"
+      }
+    },
+    "tea": {
+      "swim": {
+        "bytes": 64788,
+        "meta": "tea-swim.json",
+        "src": "tea-swim.webp"
+      }
+    },
+    "white": {
+      "swim": {
+        "bytes": 55024,
+        "meta": "white-swim.json",
+        "src": "white-swim.webp"
+      }
+    }
+  },
+  "generator": "koi-grain, drawn by git-koi (MIT, Anthony Yalong)",
+  "info": {
+    "behavior": "dart",
+    "languages": [
+      {
+        "name": "Rust",
+        "share": 0.33
+      },
+      {
+        "name": "Go",
+        "share": 0.17
+      },
+      {
+        "name": "Java",
+        "share": 0.17
+      },
+      {
+        "name": "JavaScript",
+        "share": 0.17
+      }
+    ],
+    "longest_streak_weeks": 12,
+    "observed_on": "2026-11-29",
+    "quiet_days": 0,
+    "total_contributions": 1508
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "koi-grain"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Bake a git-koi swim loop into a sprite sheet for a grain and dither WebGL2 renderer."
+license = "MIT"
+publish = false
+
+[dependencies]
+# git-koi by Anthony Yalong, MIT. See NOTICE and LICENSES/git-koi-MIT.txt.
+# Vendored from commit 3d2661c with a free-swim patch. See vendor/git-koi and NOTICE.
+git-koi = { path = "vendor/git-koi" }
+serde_json = "1"
+png = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
