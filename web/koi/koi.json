@@ -2,42 +2,42 @@
   "bodies": {
     "asagi": {
       "swim": {
-        "bytes": 66654,
+        "bytes": 70224,
         "meta": "asagi-swim.json",
         "src": "asagi-swim.webp"
       }
     },
     "black": {
       "swim": {
-        "bytes": 63136,
+        "bytes": 64852,
         "meta": "black-swim.json",
         "src": "black-swim.webp"
       }
     },
     "gold": {
       "swim": {
-        "bytes": 64614,
+        "bytes": 66480,
         "meta": "gold-swim.json",
         "src": "gold-swim.webp"
       }
     },
     "platinum": {
       "swim": {
-        "bytes": 59358,
+        "bytes": 61642,
         "meta": "platinum-swim.json",
         "src": "platinum-swim.webp"
       }
     },
     "tea": {
       "swim": {
-        "bytes": 64788,
+        "bytes": 66350,
         "meta": "tea-swim.json",
         "src": "tea-swim.webp"
       }
     },
     "white": {
       "swim": {
-        "bytes": 55024,
+        "bytes": 58502,
         "meta": "white-swim.json",
         "src": "white-swim.webp"
       }
@@ -45,7 +45,7 @@
   },
   "generator": "koi-grain, drawn by git-koi (MIT, Anthony Yalong)",
   "info": {
-    "behavior": "dart",
+    "behavior": "surface-feeding",
     "languages": [
       {
         "name": "Rust",
@@ -65,8 +65,8 @@
       }
     ],
     "longest_streak_weeks": 12,
-    "observed_on": "2026-11-29",
+    "observed_on": "2026-11-30",
     "quiet_days": 0,
-    "total_contributions": 1508
+    "total_contributions": 1558
   }
 }
