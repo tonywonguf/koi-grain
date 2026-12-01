@@ -2,42 +2,42 @@
   "bodies": {
     "asagi": {
       "swim": {
-        "bytes": 70224,
+        "bytes": 69310,
         "meta": "asagi-swim.json",
         "src": "asagi-swim.webp"
       }
     },
     "black": {
       "swim": {
-        "bytes": 64852,
+        "bytes": 57930,
         "meta": "black-swim.json",
         "src": "black-swim.webp"
       }
     },
     "gold": {
       "swim": {
-        "bytes": 66480,
+        "bytes": 67234,
         "meta": "gold-swim.json",
         "src": "gold-swim.webp"
       }
     },
     "platinum": {
       "swim": {
-        "bytes": 61642,
+        "bytes": 62230,
         "meta": "platinum-swim.json",
         "src": "platinum-swim.webp"
       }
     },
     "tea": {
       "swim": {
-        "bytes": 66350,
+        "bytes": 66482,
         "meta": "tea-swim.json",
         "src": "tea-swim.webp"
       }
     },
     "white": {
       "swim": {
-        "bytes": 58502,
+        "bytes": 68600,
         "meta": "white-swim.json",
         "src": "white-swim.webp"
       }
@@ -48,20 +48,20 @@
     "behavior": "surface-feeding",
     "languages": [
       {
+        "name": "JavaScript",
+        "share": 0.29
+      },
+      {
         "name": "Rust",
-        "share": 0.33
+        "share": 0.29
       },
       {
         "name": "Go",
-        "share": 0.17
+        "share": 0.14
       },
       {
         "name": "Java",
-        "share": 0.17
-      },
-      {
-        "name": "JavaScript",
-        "share": 0.17
+        "share": 0.14
       }
     ],
     "longest_streak_weeks": 12,
