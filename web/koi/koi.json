@@ -2,42 +2,42 @@
   "bodies": {
     "asagi": {
       "swim": {
-        "bytes": 69310,
+        "bytes": 69326,
         "meta": "asagi-swim.json",
         "src": "asagi-swim.webp"
       }
     },
     "black": {
       "swim": {
-        "bytes": 57930,
+        "bytes": 57906,
         "meta": "black-swim.json",
         "src": "black-swim.webp"
       }
     },
     "gold": {
       "swim": {
-        "bytes": 67234,
+        "bytes": 67528,
         "meta": "gold-swim.json",
         "src": "gold-swim.webp"
       }
     },
     "platinum": {
       "swim": {
-        "bytes": 62230,
+        "bytes": 62182,
         "meta": "platinum-swim.json",
         "src": "platinum-swim.webp"
       }
     },
     "tea": {
       "swim": {
-        "bytes": 66482,
+        "bytes": 66648,
         "meta": "tea-swim.json",
         "src": "tea-swim.webp"
       }
     },
     "white": {
       "swim": {
-        "bytes": 68600,
+        "bytes": 68614,
         "meta": "white-swim.json",
         "src": "white-swim.webp"
       }
@@ -45,7 +45,7 @@
   },
   "generator": "koi-grain, drawn by git-koi (MIT, Anthony Yalong)",
   "info": {
-    "behavior": "surface-feeding",
+    "behavior": "cruise",
     "languages": [
       {
         "name": "JavaScript",
@@ -65,8 +65,8 @@
       }
     ],
     "longest_streak_weeks": 12,
-    "observed_on": "2026-11-30",
+    "observed_on": "2026-12-01",
     "quiet_days": 0,
-    "total_contributions": 1558
+    "total_contributions": 1565
   }
 }
