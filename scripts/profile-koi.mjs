@@ -169,9 +169,20 @@ for (let i = 0; i < count; i++) {
     ([t, p, f]) => window.render.frame(t, p, f),
     [(i * period) / count, period, fade],
   );
-  writeSync(file, Buffer.from(base64, "base64"));
+  // A write can be short, for example on a full tmpfs. Write until all bytes are out.
+  const buffer = Buffer.from(base64, "base64");
+  let written = 0;
+  while (written < buffer.length)
+    written += writeSync(file, buffer, written, buffer.length - written);
 }
 closeSync(file);
+const expected = count * info.size[0] * info.size[1] * 4;
+if (statSync(raw).size !== expected) {
+  console.error(
+    `profile-koi: the frames file has ${statSync(raw).size} bytes, not ${expected}`,
+  );
+  process.exit(1);
+}
 await browser.close();
 server.close();
 
