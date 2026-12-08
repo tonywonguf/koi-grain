@@ -608,3 +608,76 @@ test("bayer gives the 64 levels of the 8x8 matrix, one per cell, and repeats eve
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7].map((x) => bayer(x, 0) * 64 - 0.5), [0, 32, 8, 40, 2, 34, 10, 42]);
   assert.deepEqual([0, 1, 2, 3].map((y) => bayer(0, y) * 64 - 0.5), [0, 48, 12, 60]);
 });
+
+// The arc length of a stone on the middle line of the coping, measured finely.
+function middleArc(shape, stone) {
+  let sum = 0;
+  let prev = null;
+  for (let i = 0; i <= 400; i++) {
+    const theta = shape.theta0 + stone.start + ((stone.end - stone.start) * i) / 400;
+    const r = rimRadius(shape, theta) - shape.coping / 2;
+    const p = [Math.cos(theta) * r, Math.sin(theta) * r];
+    if (prev) sum += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+    prev = p;
+  }
+  return sum;
+}
+
+test("each stone covers its own arc length on the middle line of the coping", () => {
+  for (const seed of SEEDS) {
+    const shape = pondShape(seed);
+    const lengths = shape.stones.map((s) => s.length);
+    shape.stones.forEach((stone) => {
+      const measured = middleArc(shape, stone);
+      assert.ok(Math.abs(measured - stone.length) / stone.length < 0.005, `${measured} vs ${stone.length}`);
+    });
+    // The lengths vary as drawn: 0.6 to 1.5 of a share, so at most 2.5 apart.
+    assert.ok(Math.max(...lengths) / Math.min(...lengths) <= 2.5 + 1e-9);
+    // The count gives stones about 2.1 times as long as the coping is deep.
+    const perimeter = lengths.reduce((a, b) => a + b, 0);
+    assert.equal(shape.stones.length, Math.max(8, Math.min(MAX_STONES, Math.round(perimeter / (2.1 * shape.coping)))));
+  }
+});
+
+test("rimRadius is the ellipse radius times one plus the harmonics k = 1..5", () => {
+  const shape = pondShape(11);
+  for (const theta of [0, 0.4, 1.3, 2.9, 4.4, 6.0]) {
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    const ellipse = (shape.a * shape.b) / Math.sqrt((shape.b * c) ** 2 + (shape.a * s) ** 2);
+    let wave = 1;
+    for (let k = 1; k <= 5; k++) wave += shape.harmonics[k - 1][0] * Math.cos(k * theta + shape.harmonics[k - 1][1]);
+    assert.ok(near(rimRadius(shape, theta), ellipse * wave, 1e-12));
+  }
+});
+
+test("rimDistance divides by the slope factor of the polar curve", () => {
+  // An ellipse with aspect 1.42 and no harmonics: on its slanted part the plain
+  // radial gap overstates the distance; the slope factor corrects it.
+  const shape = { ...pondShape(1, { aspect: 1.42 }), rotation: 0, harmonics: Array.from({ length: 5 }, () => [0, 0]) };
+  const theta = 0.7;
+  const r = rimRadius(shape, theta);
+  const slope = (rimRadius(shape, theta + 0.01) - rimRadius(shape, theta - 0.01)) / 0.02;
+  const x = Math.cos(theta) * (r + 0.05);
+  const y = Math.sin(theta) * (r + 0.05);
+  assert.ok(near(rimDistance(shape, x, y), 0.05 / Math.sqrt(1 + (slope * slope) / (r * r)), 1e-9));
+  assert.ok(Math.abs(slope / r) > 0.2, "the test point is on a slanted part");
+});
+
+test("stoneAt gives the next stone exactly at a joint", () => {
+  const shape = pondShape(6);
+  for (let i = 1; i < shape.stones.length; i++) assert.equal(stoneAt(shape, shape.theta0 + shape.stones[i].start + 1e-12), i);
+});
+
+test("a koi pushed past the top edge of the stone pond comes back straight down", () => {
+  const koi = pondKoi(3, "cruise");
+  const cx = koi.state.x;
+  // Find the top edge above the start point and go 40 px past it.
+  let y = koi.state.y;
+  while (koi.boundaryDistance(cx, y) < 0) y -= 1;
+  koi.state.x = cx;
+  koi.state.y = y - 40;
+  koi.resize(10, 10);
+  assert.ok(koi.boundaryDistance(koi.state.x, koi.state.y) <= -2 + 1e-6);
+  assert.ok(Math.abs(koi.state.x - cx) < 25, `moved sideways ${koi.state.x - cx}`);
+});

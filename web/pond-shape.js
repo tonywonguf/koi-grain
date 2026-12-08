@@ -174,6 +174,7 @@ function layStones(shape, r) {
     stones.push({
       start, // radians after theta0
       end,
+      length: (lengths[i] / total) * perimeter, // arc length on the middle line
       width: r.range(0.86, 1.14), // depth of this stone relative to the coping
       outer: r.range(-0.008, 0.012), // how far the stone stands out past the rim
       skew: r.range(-0.12, 0.12), // the inner edge is not parallel to the rim
