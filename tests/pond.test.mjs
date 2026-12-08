@@ -681,3 +681,32 @@ test("a koi pushed past the top edge of the stone pond comes back straight down"
   assert.ok(koi.boundaryDistance(koi.state.x, koi.state.y) <= -2 + 1e-6);
   assert.ok(Math.abs(koi.state.x - cx) < 25, `moved sideways ${koi.state.x - cx}`);
 });
+
+test("a strongly turned pond keeps its rim at distance zero and inside its box", () => {
+  const shape = { ...pondShape(12), rotation: 0.6 };
+  const [x0, y0, x1, y1] = rimBounds(shape, 720);
+  let hits = [0, 0, 0, 0];
+  for (let i = 0; i < 720; i++) {
+    const [x, y] = rimPoint(shape, (i / 720) * TAU);
+    assert.ok(Math.abs(rimDistance(shape, x, y)) < 1e-6);
+    assert.ok(x >= x0 - 1e-9 && x <= x1 + 1e-9 && y >= y0 - 1e-9 && y <= y1 + 1e-9);
+    hits = hits.map((h, k) => h + (Math.abs([x - x0, y - y0, x1 - x, y1 - y][k]) < 1e-9 ? 1 : 0));
+  }
+  assert.deepEqual(hits.map((h) => h > 0), [true, true, true, true], "each side of the box touches the rim");
+  // The box of a turned oblong pond is less wide than the unturned one.
+  const flat = rimBounds({ ...shape, rotation: 0 }, 720);
+  assert.ok(x1 - x0 < flat[2] - flat[0]);
+});
+
+test("luminance weights red, green and blue by 0.2126, 0.7152 and 0.0722", () => {
+  const lin = (c) => ((c + 0.055) / 1.055) ** 2.4;
+  assert.ok(near(luminance([0.5, 0.3, 0.2]), 0.2126 * lin(0.5) + 0.7152 * lin(0.3) + 0.0722 * lin(0.2), 1e-12));
+});
+
+test("the rectangle distance is the nearest of the four walls", () => {
+  const koi = createKoi({ width: 800, height: 400, length: 130, seed: 1 });
+  assert.equal(koi.boundaryDistance(790, 200), -10);
+  assert.equal(koi.boundaryDistance(400, 395), -5);
+  assert.equal(koi.boundaryDistance(400, 3), -3);
+  assert.equal(koi.boundaryDistance(810, 200), 10);
+});

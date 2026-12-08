@@ -174,3 +174,21 @@ The pond canvas has one pixel per cell, so its size does not grow with the devic
 Screenshots: `node tests/pond-shots.mjs OUT_DIR` writes light and dark, desktop and phone.
 
 The demo page is `web/pond.html`. Serve `web/` with a static server and open `pond.html`. `?mode=dark`, `?cell=3`, `?seed=5`, `?parallax=off`, `?blend=off` and `?fixed=off` change it.
+
+### Mutation run
+
+Tool: `mt-run.mjs` of the mutation-testing skill, with classic operator mutants. Scope: all of `web/pond-shape.js` and `web/pond-frame.js`, and the lines of `web/koi-motion.js` that this change added or changed (206 mutants). Test command: `node --test tests/pond.test.mjs tests/motion.test.mjs`.
+
+| Run | Killed | Score |
+|---|---|---|
+| First run | 166 of 206 | 80.6 % |
+| After 8 new tests for the gaps (stone arc lengths, outline formula, slope factor, joint lookup, edge return, turned pond, luminance weights, rectangle distance) | 179 of 206 | 86.9 % |
+
+The 27 survivors:
+
+| Group | Mutants | Reason |
+|---|---|---|
+| Equivalent | `pond-shape.js`: `??` to `\|\|` for the aspect; `<` to `<=` in the box loop (angle 2 pi is angle 0), in the arc search (the next value is undefined, or the two values are equal), in the stone loop and its fallback (the last stone always ends at 2 pi). `pond-frame.js`: `<=` at 0.04045 in the luminance (both branches give the same value), `??` to `\|\|` for token sets and colors (objects and arrays are always truthy), `<=` for a zero rest of the clock, `>=` at an exact stroke level (mix 0 of the next level and mix 1 of this level are the same frame). `koi-motion.js`: `??` to `\|\|` for the boundary, `>=` to `>` at an exact gap, `>` to `>=` before a normal that is multiplied by zero. | The program behaves the same. |
+| Not important | `koi-motion.js`: no normalization of the gradient (its length is already about 1), one more loop pass in the edge return and in the random point search. | Tuning only. |
+| Old code, only indented | `koi-motion.js`: five changes in the rectangle path (the head push and the hard position limits) that this change moved into an `else` branch without a change. | The old suite does not reach them; `docs/motion.md` gives the same reason for the position limits. |
+| Gap, follow-up | `koi-motion.js`: the sign of the head push in a walled pond (2 mutants). | The look-ahead push and the U-turn keep the koi in the water without it, so no test fails. A follow-up task tests the head push alone. |
