@@ -207,3 +207,203 @@ export function parallaxAim(pointer, scroll) {
   const py = pointer ? clamp(pointer[1] * 2) : 0;
   return [px, clamp(py * 0.6 + clamp(scroll * 2) * 0.6)];
 }
+
+// --- 5. The pixel-art pond colors ---
+
+const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const gam = (c) =>
+  c <= 0.0031308 ? 12.92 * c : 1.055 * Math.max(c, 0) ** (1 / 2.4) - 0.055;
+
+/** OKLab [L, a, b] of an [r, g, b] color in 0..1. */
+export function toOklab([r, g, b]) {
+  const [R, G, B] = [lin(r), lin(g), lin(b)];
+  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
+  const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
+  const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+/** [r, g, b] in 0..1 (clamped) of an OKLab color. */
+export function fromOklab([L, a, b]) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const rgb = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+  return rgb.map((c) => Math.min(1, Math.max(0, gam(c))));
+}
+
+/** Mix two colors in OKLab: t = 0 gives x, t = 1 gives y. */
+export function mixColor(x, y, t) {
+  const p = toOklab(x);
+  const q = toOklab(y);
+  return fromOklab(p.map((v, i) => v + (q[i] - v) * t));
+}
+
+/** WCAG contrast of two [r, g, b] colors. */
+export function contrastOf(x, y) {
+  const a = luminance(x);
+  const b = luminance(y);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/**
+ * Move `color` toward `target` in steps of 5 % until it has `min` contrast on
+ * `against`. Returns the first color that passes, or the target.
+ */
+export function ensureContrast(color, against, min, target) {
+  for (let k = 0; k <= 20; k++) {
+    const c = mixColor(color, target, k / 20);
+    if (contrastOf(c, against) >= min) return c;
+  }
+  return target;
+}
+
+/** The OKLCH hue of a color in degrees, 0..360. */
+export function hueOf(color) {
+  const [, a, b] = toOklab(color);
+  return ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+}
+
+/** The names of the pond colors, in the shader order (uCol[i]). */
+export const POND_COLORS = [
+  "water", // the flat water
+  "deep", // the deeper water near the rim, the overhang and the koi shadow
+  "glint", // a caustic glint
+  "ripple", // a ripple ring
+  "stoneA", // the face of a stone, tone A
+  "stoneB", // the face of a stone, tone B
+  "stoneHi", // the 1 px top highlight of a stone
+  "stoneLo", // the 1 px bottom shadow of a stone
+  "gap", // the joint between two stones
+  "ground", // the drop shadow of the pond on the page
+  "koiLight", // the light body of the koi
+  "koiMid", // the mid body of the koi
+  "koiSpot", // the color spots of the koi, and the food
+  "outline", // the 1 px outline of the koi
+  "petal", // spring: a petal
+  "petalShade",
+  "leaf", // autumn: a leaf
+  "leafShade",
+  "pad", // summer: a lily pad
+  "padShade",
+  "flower", // summer: the flower on the pad
+  "ice", // winter: the thin ice at the edge
+  "iceEdge",
+];
+
+/**
+ * The pond colors for one token set. Each color is a token, or a mix of two
+ * tokens in OKLab, so the pond follows the palette of the page. Returns an
+ * object with one [r, g, b] per name of POND_COLORS.
+ */
+export function pondColors(tokens, dark) {
+  const [D, M, Lt, A, S] = orderTokens(tokens);
+  const darker = (c, k) => {
+    const [L, a, b] = toOklab(c);
+    return fromOklab([L * k, a * k, b * k]);
+  };
+  // The water is one flat dark color with a trace of the accent; the deep water
+  // is one step darker (1.3:1 or more), so the soft dither near the rim shows.
+  const deep = dark ? mixColor(D, A, 0.06) : D;
+  const water = ensureContrast(mixColor(D, A, dark ? 0.2 : 0.1), deep, 1.3, M);
+  // The spot color: the one of accent and signal that shows best on the water.
+  const spotBase = contrastOf(A, water) >= contrastOf(S, water) ? A : S;
+  const koiSpot = ensureContrast(spotBase, water, 2.2, Lt);
+  // The warm color (more red than blue) for petals and leaves.
+  const warm = A[0] - A[2] >= S[0] - S[2] ? A : S;
+  // The color nearest to green (hue 140) for the lily pad.
+  const hueGap = (c) => Math.abs(((hueOf(c) - 140 + 540) % 360) - 180);
+  const green = hueGap(A) <= hueGap(S) ? A : S;
+  const leaf = ensureContrast(warm, water, 2, Lt);
+  const pad = ensureContrast(green, water, 1.8, Lt);
+  const stoneA = dark ? mixColor(D, M, 0.62) : mixColor(M, Lt, 0.5);
+  const page = tokens.surface;
+  return {
+    water,
+    deep,
+    glint: mixColor(Lt, A, 0.1),
+    ripple: mixColor(water, Lt, 0.45),
+    stoneA,
+    stoneB: dark ? mixColor(D, M, 0.5) : mixColor(M, Lt, 0.32),
+    stoneHi: dark ? mixColor(M, Lt, 0.4) : mixColor(stoneA, Lt, 0.75),
+    stoneLo: dark ? mixColor(D, M, 0.25) : mixColor(M, D, 0.45),
+    gap: dark ? mixColor(D, M, 0.12) : mixColor(M, D, 0.6),
+    ground: dark ? darker(page, 0.6) : mixColor(page, D, 0.2),
+    koiLight: Lt,
+    koiMid: mixColor(Lt, M, 0.55),
+    koiSpot,
+    outline: darker(deep, 0.55),
+    petal: ensureContrast(mixColor(warm, Lt, 0.55), water, 2.5, Lt),
+    petalShade: leaf,
+    leaf,
+    leafShade: mixColor(leaf, D, 0.3),
+    pad,
+    padShade: mixColor(pad, water, 0.45),
+    flower: ensureContrast(mixColor(warm, Lt, 0.4), pad, 1.6, Lt),
+    ice: ensureContrast(mixColor(Lt, A, 0.12), water, 2.5, Lt),
+    iceEdge: Lt,
+  };
+}
+
+/** The pond colors as one Float32Array in POND_COLORS order (for uCol). */
+export function pondColorUniform(colors) {
+  return new Float32Array(POND_COLORS.flatMap((name) => colors[name]));
+}
+
+// --- 6. The seasonal detail ---
+
+/** The season numbers of the shader: 0 none, 1 spring, 2 summer, 3 autumn, 4 winter. */
+export const SEASONS = ["", "spring", "summer", "autumn", "winter"];
+export const seasonIndex = (name) => Math.max(0, SEASONS.indexOf(name ?? ""));
+/** The most floaters (petals, pads, leaves) that the shader takes. */
+export const MAX_FLOAT = 6;
+
+/**
+ * The floaters of a season at `time` seconds: [x, y, angle, size] each, in unit
+ * space. Each floater drifts slowly on its own closed loop and turns. `inside`
+ * (x, y) must return the water distance (negative in the water); a floater that
+ * the loop takes too near the rim is pulled in toward the center.
+ * spring: 5 petals, summer: 1 lily pad (and a small one), autumn: 3 leaves,
+ * winter: none (the shader draws the ice edge).
+ */
+export function floaters(season, time, inside, center = [0, 0]) {
+  const plan = {
+    spring: { n: 5, size: 0.034, speed: 0.05, spin: 0.35 },
+    summer: { n: 2, size: 0.12, speed: 0.012, spin: 0.04 },
+    autumn: { n: 3, size: 0.06, speed: 0.035, spin: 0.25 },
+  }[season];
+  if (!plan) return [];
+  const out = [];
+  for (let i = 0; i < plan.n; i++) {
+    // A fixed loop per floater: a radius share, a phase and a direction.
+    const share = 0.25 + 0.5 * ((i * 0.618034 + 0.31) % 1);
+    const phase = i * 2.39996 + 0.7;
+    const dir = i % 2 ? -1 : 1;
+    const w = (plan.speed / share) * dir;
+    let x = center[0] + share * 0.82 * Math.cos(phase + w * time);
+    let y = center[1] + share * 0.55 * Math.sin(phase + w * time * 1.13);
+    const size = plan.size * (season === "summer" && i ? 0.55 : 1);
+    // Pull in until the whole floater is in the water.
+    for (let k = 0; k < 20 && inside(x, y) > -size * 1.3; k++) {
+      x = center[0] + (x - center[0]) * 0.92;
+      y = center[1] + (y - center[1]) * 0.92;
+    }
+    out.push([x, y, phase + plan.spin * dir * time, size]);
+  }
+  return out;
+}
+
+/** The floaters as one Float32Array of MAX_FLOAT x 4 values (size 0 = none). */
+export function floaterUniform(list) {
+  const out = new Float32Array(MAX_FLOAT * 4);
+  list.slice(0, MAX_FLOAT).forEach((f, i) => out.set(f, i * 4));
+  return out;
+}

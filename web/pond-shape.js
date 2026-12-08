@@ -20,6 +20,8 @@ export const HARMONICS = 5;
 /**
  * Make the pond for a seed. Options:
  *   aspect: the long semi-axis over the short one (default: random 1.28..1.42)
+ *   rim: the depth of the coping stones (default 0.15). It does not change the
+ *     random order, so a thinner rim keeps the same outline.
  * Returns { a, b, rotation, harmonics: [[amplitude, phase] x5], coping,
  *   overhang, wall, course, brick, mortar, theta0, stones: [{start, end,
  *   width, outer, skew, tone}] }. Lengths are in unit space, angles in radians.
@@ -40,7 +42,7 @@ export function pondShape(seed, options = {}) {
       [r.range(0.008, 0.018), r.range(0, TAU)],
       [r.range(0.004, 0.01), r.range(0, TAU)],
     ],
-    coping: 0.15, // the depth of a coping stone, from the outer rim inward
+    coping: options.rim ?? 0.15, // the depth of a coping stone, from the outer rim inward
     overhang: 0.035, // the stones reach this far over the water
     wall: 0.15, // the submerged wall that shows below the stones
     course: 0.028, // the height of one brick course of the wall

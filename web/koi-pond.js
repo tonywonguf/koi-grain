@@ -1,10 +1,12 @@
 // koi-pond: the git-koi koi in a small stone pond, drawn in the palette and the
 // 8x8 Bayer dither of the page that holds it.
 //
-// One WebGL2 fragment pass draws the ground shadow, the coping stones with their
-// mortar, the overhang shadow, the submerged brick wall, the water, the koi and
-// its shadow. The canvas has one pixel per dither cell, and CSS scales it up
-// with sharp edges. Each opaque pixel is one of the five palette tokens.
+// One WebGL2 fragment pass draws a clean pixel-art pond: the ground shadow, flat
+// coping stones with a 1 px highlight and shadow, flat water with a soft dither
+// only near the rim, glints, ripple rings, the koi with a 1 px outline and a
+// drop shadow, and a seasonal detail. The canvas has one pixel per cell, and CSS
+// scales it up with sharp edges. Each opaque pixel is one of the pond colors
+// (pondColors in pond-frame.js), which come from the five palette tokens.
 // docs/pond.md gives the design, the mount API and the measurements.
 
 import { FOOD_LIFE, MAX_FOOD, createKoi, hashSeed } from "./koi-motion.js";
@@ -17,11 +19,17 @@ import {
   waterDistance,
 } from "./pond-shape.js";
 import {
+  MAX_FLOAT,
+  POND_COLORS,
   blendPose,
   createClock,
-  paletteUniform,
+  floaterUniform,
+  floaters,
   parallaxAim,
   pickTokens,
+  pondColorUniform,
+  pondColors,
+  seasonIndex,
   snapshot,
   springStep,
   tailPose,
@@ -35,18 +43,41 @@ const FRAGMENT = `#version 300 es
 precision highp float;
 precision highp int;
 #define TAU 6.28318531
+// The pond colors (POND_COLORS in pond-frame.js).
+#define WATER 0
+#define DEEP 1
+#define GLINT 2
+#define RIPPLE 3
+#define STONE_A 4
+#define STONE_B 5
+#define STONE_HI 6
+#define STONE_LO 7
+#define GAP 8
+#define GROUND 9
+#define KOI_LIGHT 10
+#define KOI_MID 11
+#define KOI_SPOT 12
+#define OUTLINE 13
+#define PETAL 14
+#define PETAL_SHADE 15
+#define LEAF 16
+#define LEAF_SHADE 17
+#define PAD 18
+#define PAD_SHADE 19
+#define FLOWER 20
+#define ICE 21
+#define ICE_EDGE 22
 uniform vec2 uRes;        // canvas size in cells
 uniform vec3 uFit;        // cells per unit, cell x and y of the unit origin
 uniform vec2 uRot;        // cos, sin of the pond rotation
 uniform vec2 uHarm[5];    // outline harmonics: amplitude, phase
 uniform vec4 uShape;      // a, b, coping depth, overhang
-uniform vec4 uWallInfo;   // wall band, course height, brick length, mortar width
+uniform vec4 uWallInfo;   // (unused), (unused), (unused), mortar width
 uniform vec4 uStones[${MAX_STONES}]; // start angle, depth, outer, skew
 uniform vec4 uTones[${MAX_STONES / 4}];
 uniform int uStoneN;
 uniform float uTheta0;
-uniform vec3 uTok[5];     // dark, mid, light, accent, signal
-uniform vec3 uLift;       // stone tone base, stone tone spread, water lift
+uniform vec3 uCol[${POND_COLORS.length}];
 uniform sampler2D uSheet;
 uniform vec4 uRect[4];    // the four tail frames: sheet x, y, width, height
 uniform vec2 uOff[4];     // the left top corner of each frame, from the head
@@ -57,10 +88,11 @@ uniform vec2 uPar;        // parallax offset of the deepest layer, in units
 uniform float uTime;
 uniform vec4 uRipples[8]; // x, y (unit), start time, strength
 uniform vec4 uFood[3];    // x, y (unit), radius (unit), visibility
+uniform int uSeason;      // 0 none, 1 spring, 2 summer, 3 autumn, 4 winter
+uniform vec4 uFloat[${MAX_FLOAT}]; // x, y (unit), angle, size (unit; 0 = none)
 out vec4 outColor;
 
-float T;   // the Bayer threshold of this cell
-float T2;  // a second, shifted threshold for layer choices
+float T;   // the Bayer threshold of this cell (only for the soft rim dither)
 
 // The standard 8x8 Bayer matrix M[y][x] (first row 0 32 8 40 2 34 10 42).
 float bayer8(ivec2 v) {
@@ -83,15 +115,6 @@ float noise(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
              mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
 }
-
-// The neutral ramp dark - mid - light, dithered.
-vec3 ramp(float v) {
-  v = clamp(v, 0.0, 1.0) * 2.0;
-  float i = floor(v);
-  int k = int(i) + (v - i > T ? 1 : 0);
-  return uTok[min(k, 2)];
-}
-vec3 pair(int a, int b, float t) { return clamp(t, 0.0, 1.0) > T ? uTok[b] : uTok[a]; }
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 float rho(float th) {
@@ -129,60 +152,86 @@ vec2 unbend(vec2 local) {
   if (along < 0.0) return local;
   return vec2(-along, side * length(v) - radius);
 }
-// The koi at a unit point: the four tail frames, mixed, premultiplied.
-vec4 koiSample(vec2 u) {
+// The koi at a unit point: the four tail frames, mixed, premultiplied. One
+// sample per cell, so the edge is crisp.
+vec4 koiAt(vec2 u) {
   vec2 d = (u - uKoi.xy) * uBody.x;
+  if (dot(d, d) > 40000.0) return vec4(0.0);
   vec2 local = vec2(d.x * uKoi.z + d.y * uKoi.w, -d.x * uKoi.w + d.y * uKoi.z);
-  local = unbend(local / (1.0 - 0.14 * uBody.z));
+  local = unbend(local / (1.0 - 0.1 * uBody.z));
   vec4 a = mix(texel(0, floor(local - uOff[0])), texel(1, floor(local - uOff[1])), uMix.x);
   vec4 b = mix(texel(2, floor(local - uOff[2])), texel(3, floor(local - uOff[3])), uMix.x);
   return mix(a, b, uMix.y);
 }
-// Four samples per cell, so a koi smaller than its sheet does not shimmer.
-vec4 koiAt(vec2 u, float cell) {
-  if (length(u - uKoi.xy) * uBody.x > 200.0) return vec4(0.0);
-  float h = cell * 0.25;
-  vec4 c = koiSample(u + vec2(-h, -h)) + koiSample(u + vec2(h, -h))
-         + koiSample(u + vec2(-h, h)) + koiSample(u + vec2(h, h));
-  return c * 0.25;
-}
-// The koi colors go to the palette: the strong colors to signal (warm) or
-// accent (cool), the rest to the neutral ramp by lightness.
+// Three solid koi tones: the strong colors go to the spot color, the rest to
+// light or mid by lightness.
 vec3 koiInk(vec3 k) {
   float chroma = max(k.r, max(k.g, k.b)) - min(k.r, min(k.g, k.b));
-  if (smoothstep(0.16, 0.4, chroma) > T) return k.r >= k.b ? uTok[4] : uTok[3];
-  // The dark marks go to the mid token, so they stay apart from dark water.
-  return ramp(0.5 + 0.5 * smoothstep(0.1, 0.8, luma(k)));
+  if (chroma > 0.22) return uCol[KOI_SPOT];
+  return luma(k) > 0.55 ? uCol[KOI_LIGHT] : uCol[KOI_MID];
 }
 
+// Caustic glints: thin bright lines, kept only in a few moving patches.
 float caustic(vec2 p) {
   float t = uTime;
-  float n = noise(p * 7.0 + vec2(t * 0.11, t * 0.07)) * 0.65
-          + noise(p * 17.0 - vec2(t * 0.09, -t * 0.13)) * 0.35;
-  return pow(1.0 - abs(sin(n * 9.0 + t * 0.45)), 11.0);
+  float n = noise(p * 4.0 + vec2(t * 0.09, t * 0.06)) * 0.65
+          + noise(p * 9.0 - vec2(t * 0.07, -t * 0.1)) * 0.35;
+  float lines = pow(1.0 - abs(sin(n * 8.0 + t * 0.4)), 16.0);
+  return lines * smoothstep(0.55, 0.75, noise(p * 2.2 - vec2(t * 0.05, t * 0.03)));
 }
 
-vec3 ripple(vec2 p) {
-  vec2 push = vec2(0.0);
-  float ring = 0.0;
+// The ripple rings: 1 cell wide; the strength of the ring at p, or 0.
+float rings(vec2 p, float cell) {
+  float best = 0.0;
   for (int i = 0; i < 8; i++) {
     vec4 r = uRipples[i];
+    float life = 0.8 + 1.7 * r.w;
     float age = uTime - r.z;
-    if (r.w <= 0.0 || age < 0.0 || age > 3.0) continue;
-    vec2 d = p - r.xy;
-    float dist = length(d) + 1e-4;
-    float band = exp(-pow((dist - age * 0.32) / 0.06, 2.0)) * exp(-age * 1.3) * r.w;
-    float wave = sin(dist * 80.0 - age * 9.0);
-    push += d / dist * wave * band * 0.012;
-    ring += max(wave, 0.0) * band;
+    if (r.w <= 0.0 || age < 0.0 || age > life) continue;
+    float radius = 0.015 + age * 0.16;
+    if (abs(length(p - r.xy) - radius) < cell * 0.6)
+      best = max(best, 1.0 - age / life);
   }
-  return vec3(push, ring);
+  return best;
+}
+
+// A seasonal floater at p: a color number, or -1.
+int floater(vec2 p, float cell) {
+  for (int i = 0; i < ${MAX_FLOAT}; i++) {
+    vec4 f = uFloat[i];
+    if (f.w <= 0.0) continue;
+    vec2 d = p - f.xy;
+    if (dot(d, d) > f.w * f.w * 2.2) continue;
+    float c = cos(f.z), s = sin(f.z);
+    vec2 q = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) / f.w;
+    float px = cell / f.w;  // one cell in floater units
+    if (uSeason == 1) {
+      // A petal: a drop with a darker tip.
+      if (length(q * vec2(1.0, 1.9)) < 1.0) return q.x > 0.4 ? PETAL_SHADE : PETAL;
+    } else if (uSeason == 3) {
+      // A leaf: a pointed lens with a midrib, an edge and a stem.
+      float h = 0.45 * (1.0 - q.x * q.x);
+      if (abs(q.x) < 1.0 && abs(q.y) < h)
+        return abs(q.y) < px * 0.5 || abs(q.y) > h - px ? LEAF_SHADE : LEAF;
+      if (q.x > -1.0 - 3.0 * px && q.x < -0.9 && abs(q.y) < px * 0.5) return LEAF_SHADE;
+    } else if (uSeason == 2) {
+      // A lily pad: a disc with a notch and a rim; a flower on the big pad.
+      float r = length(q);
+      float a = atan(q.y, q.x);
+      if (r < 1.0 && (abs(a) > 0.3 || r < 0.1)) {
+        if (i == 0 && length(q - vec2(-0.32, -0.28)) < 0.24) return FLOWER;
+        if (r > 1.0 - 1.2 * px) return PAD_SHADE;
+        if (r > 0.25 && abs(fract(a / TAU * 7.0 + 0.5) - 0.5) * TAU / 7.0 * r < px * 0.5) return PAD_SHADE;
+        return PAD;
+      }
+    }
+  }
+  return -1;
 }
 
 void main() {
   ivec2 ic = ivec2(gl_FragCoord.xy);
   T = bayer8(ic);
-  T2 = bayer8(ic + ivec2(3, 5));
   vec2 cellPos = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   float cell = 1.0 / uFit.x;            // one cell in units
   vec2 u = (cellPos - uFit.yz) * cell;  // unit space, y down
@@ -204,89 +253,80 @@ void main() {
   float depth = uShape.z * st.y * (1.0 + st.w * (2.0 * f - 1.0));
   float mortar = max(uWallInfo.w, cell * 1.05);
 
-  // 1. Ground outside the stones: transparent, with a dithered drop shadow.
+  // 1. Ground outside the stones: transparent, with a solid pixel drop shadow.
   if (q < 0.0) {
-    float ds = outline(u - vec2(0.022, 0.034)).x - 0.004;
-    float shade = 0.5 * smoothstep(0.012, -0.012, ds);
-    outColor = shade > T ? vec4(uTok[0], 1.0) : vec4(0.0);
+    float ds = outline(u - vec2(0.016, 0.026)).x;
+    outColor = ds < 0.0 ? vec4(uCol[GROUND], 1.0) : vec4(0.0);
     return;
   }
 
-  // 2. A coping stone, or the mortar between two stones.
+  // 2. A flat coping stone with a 1 px top highlight and a 1 px bottom shadow,
+  // or the joint between two stones.
   if (q < depth) {
     if (joint < mortar * 0.5) {
-      outColor = vec4(ramp(0.22 + 0.1 * noise(u * 60.0)), 1.0);
+      outColor = vec4(uCol[GAP], 1.0);
       return;
     }
     vec2 n = vec2(cos(o.y), sin(o.y));
     n = vec2(n.x * uRot.x - n.y * uRot.y, n.x * uRot.y + n.y * uRot.x); // outward
     vec2 tangent = vec2(-n.y, n.x);
     float eOut = q, eIn = depth - q, eJoint = joint - mortar * 0.5;
-    // Round the corners of each stone: a corner cell outside the round is mortar.
-    float corner = max(0.018, cell * 2.2);
+    // Round the corners of each stone: a corner cell outside the round is a gap.
+    float corner = max(0.012, cell * 1.8);
     float side = min(eOut, eIn);
     if (eJoint < corner && side < corner && length(vec2(corner - eJoint, corner - side)) > corner) {
-      outColor = side == eOut ? vec4(0.0) : vec4(ramp(0.2), 1.0);
+      outColor = side == eOut ? vec4(0.0) : vec4(uCol[GAP], 1.0);
       return;
     }
     float e = min(eOut, min(eIn, eJoint));
     vec2 facing = e == eOut ? n : e == eIn ? -n : (t - st.x < s1 - t ? -tangent : tangent);
-    float bevelWidth = max(0.022, cell * 1.6);
-    float bevel = 1.0 - smoothstep(0.0, bevelWidth, e);
     float tone = uTones[stone / 4][stone % 4];
-    float wear = noise(u * 13.0 + float(stone) * 7.1) - 0.5;
-    float grain = noise(u * 70.0) - 0.5;
-    float v = uLift.x + uLift.y * tone + 0.42 * dot(facing, L) * bevel + 0.16 * wear + 0.1 * grain;
-    // A soft contact shadow where a stone meets its neighbours.
-    v -= 0.18 * (1.0 - smoothstep(0.0, mortar * 1.6, eJoint));
-    outColor = vec4(ramp(v), 1.0);
+    vec3 c = tone > 0.0 ? uCol[STONE_A] : uCol[STONE_B];
+    if (e < cell) {
+      float lit = dot(facing, L);
+      if (lit > 0.25) c = uCol[STONE_HI];
+      else if (lit < -0.25) c = uCol[STONE_LO];
+    }
+    outColor = vec4(c, 1.0);
     return;
   }
 
-  // 3. The water, with the submerged wall, the koi and its shadow.
-  float inWater = q - depth;           // distance in from the inner edge of the stones
-  vec3 rip = ripple(u);
-  vec2 surf = u + rip.xy;
-  float ca = caustic(surf - uPar * 0.4);
-  // The wall goes down below the stones: deeper courses shift more (parallax)
-  // and fade into the water.
-  float wallShare = 0.0;
-  float wallValue = 0.0;
-  if (inWater < uWallInfo.x) {
-    float k = inWater / uWallInfo.x;
-    vec2 wp = surf - uPar * (0.25 + 0.6 * k);
-    vec3 ow = outline(wp);
-    float tw = mod(ow.y - uTheta0, TAU);
-    float down = max(0.0, st.z - ow.x - depth);
-    float course = floor(down / uWallInfo.y);
-    float along = tw * (ow.z - uShape.z) / uWallInfo.z + 0.5 * mod(course, 2.0);
-    // Bricks of at least 4 x 9 cells, with joints of one cell.
-    float courseH = max(uWallInfo.y, cell * 4.0);
-    float brickL = max(uWallInfo.z, cell * 9.0);
-    course = floor(down / courseH);
-    along = tw * (ow.z - uShape.z) / brickL + 0.5 * mod(course, 2.0);
-    bool line = fract(down / courseH) * courseH < cell ||
-                fract(along) * brickL < cell;
-    wallShare = 1.0 - smoothstep(0.3, 1.0, k);
-    wallValue = line ? 0.1 : 0.46 - 0.22 * k + 0.16 * (hash(vec2(course, floor(along))) - 0.5);
+  // 3. The water: one flat color, a soft dither to the deep color near the
+  // rim, the overhang shadow, glints, ripples, the koi and the surface layer.
+  float inWater = q - depth;  // distance in from the inner edge of the stones
+  vec3 color = uCol[WATER];
+  float rim = 1.0 - inWater / 0.1;
+  if (rim > 0.0 && rim * rim * 0.8 > T) color = uCol[DEEP];
+  bool shade = outline(u + L * 0.03).x + uShape.z > 0.0;
+  if (shade) color = uCol[DEEP];
+  // The koi shadow on the pond floor: a solid copy of the koi, down and right.
+  vec2 drop = vec2(0.045, 0.065) * (1.0 - 0.6 * uBody.z);
+  if (koiAt(u - uPar * 1.5 - drop).a > 0.5) { color = uCol[DEEP]; shade = true; }
+  if (!shade) {
+    float ca = caustic(u - uPar * 0.4);
+    if (ca > 0.85) color = uCol[GLINT];
+    else if (ca > 0.7) color = uCol[RIPPLE];
   }
-  float deep = smoothstep(0.0, 0.42, inWater);
-  float ao = 1.0 - smoothstep(0.0, 0.05, inWater);
-  float overhang = smoothstep(-0.004, 0.02, outline(u + L * 0.05).x + uShape.z);
-  vec4 koiShadow = koiAt(surf - uPar * 1.5 - vec2(0.03, 0.045) * (1.0 - 0.6 * uBody.z), cell);
-  float w = uLift.z + 0.3 - 0.3 * deep + 0.55 * ca + 0.5 * rip.z
-            - 0.3 * ao - 0.26 * overhang - 0.4 * koiShadow.a;
-  vec3 color = pair(0, 3, w);
-  if (ca > 0.82 && w > 0.62) color = pair(3, 2, (ca - 0.82) * 3.0);
-  if (wallShare > T2) color = ramp(wallValue - 0.25 * overhang);
+  float ring = rings(u, cell);
+  if (ring > 0.0 && ring * 1.6 > T) color = uCol[RIPPLE];
 
-  vec4 koi = koiAt(surf - uPar, cell);
-  if (koi.a * (1.0 - 0.5 * uBody.z) > T2 && koi.a > 0.02) {
-    vec3 k = koi.rgb / koi.a;
-    color = koiInk(k);
-    // A deep koi is tinted by the water: some cells take the water color.
-    if (uBody.z * 0.55 > fract(T + 0.37)) color = pair(0, 3, w);
+  // The koi, with a 1 px outline.
+  vec2 ku = u - uPar;
+  vec4 k = koiAt(ku);
+  if (k.a > 0.5) color = koiInk(k.rgb / k.a);
+  else if (max(max(koiAt(ku + vec2(cell, 0.0)).a, koiAt(ku - vec2(cell, 0.0)).a),
+               max(koiAt(ku + vec2(0.0, cell)).a, koiAt(ku - vec2(0.0, cell)).a)) > 0.5)
+    color = uCol[OUTLINE];
+
+  // Winter: a thin ice edge along the stones, 0 to 3 cells wide, in patches.
+  if (uSeason == 4) {
+    float ice = cell * 4.5 * max(0.0, noise(vec2(t * 7.0, 0.5)) - 0.35);
+    if (inWater < ice - cell) color = uCol[ICE];
+    else if (inWater < ice) color = uCol[ICE_EDGE];
   }
+  // Spring petals, a summer lily pad, autumn leaves float on the surface.
+  int fl = floater(u - uPar * 0.4, cell);
+  if (fl >= 0) color = uCol[fl];
 
   // Food floats on the surface, above the koi.
   for (int i = 0; i < 3; i++) {
@@ -294,8 +334,8 @@ void main() {
     if (fd.w <= 0.0) continue;
     float dist = length(u - uPar * 0.4 - fd.xy);
     float r = max(fd.z, cell * 0.9);
-    if (dist < r && fd.w > T) color = uTok[4];
-    else if (dist < r + cell && fd.w > T) color = uTok[0];
+    if (dist < r && fd.w > 0.5) color = uCol[KOI_SPOT];
+    else if (dist < r + cell && fd.w > 0.5) color = uCol[OUTLINE];
   }
   outColor = vec4(color, 1.0);
 }`;
@@ -321,8 +361,9 @@ async function loadImage(url) {
   });
 }
 
-/** The koi length in units (the long semi-axis of the rim is 1). */
-const KOI_LENGTH = 0.48;
+/** The koi length in units (the long semi-axis of the rim is 1). The koi is the
+ * hero of the pond: 0.82 units, about 1.7 times the old 0.48. */
+export const KOI_LENGTH = 0.82;
 /** The radius of a food pellet, in body lengths. */
 const FOOD_RADIUS = 0.03;
 
@@ -338,13 +379,16 @@ const FOOD_RADIUS = 0.03;
  *   body: a baked body name (default "white")
  *   cell: the dither cell in CSS pixels (default 2)
  *   seed: the pond shape seed (default: a fixed seed, so the pond stays the same)
+ *   rim: the depth of the coping stones in units (default 0.15)
+ *   season: "spring", "summer", "autumn" or "winter" adds petals, a lily pad,
+ *     leaves or a thin ice edge (default: none)
  *   parallax: true or false (default true; always off for reduced motion)
  *   still: true forces one still frame (default: prefers-reduced-motion)
  *   label: the text alternative of the canvas
  *   waterSpeed: the speed of the caustics and ripples (default 1; 0 stops them)
  *   tailBlend, fixedStep: true (default); false only to measure the old motion
- * Returns a controller: set({palette, mode, body, parallax}), feed(x, y) in unit
- * space, draw(), stats, destroy().
+ * Returns a controller: set({palette, mode, body, parallax, season}), feed(x, y)
+ * in unit space, draw(), stats, colors (the pond colors in 0..255), destroy().
  */
 export async function mountPond(element, options = {}) {
   const opts = {
@@ -371,7 +415,9 @@ export async function mountPond(element, options = {}) {
     "display:block;margin:auto;image-rendering:pixelated;touch-action:manipulation";
   element.append(canvas);
 
-  const shape = pondShape(opts.seed ?? hashSeed("koi-pond", "tonywonguf"));
+  const shape = pondShape(opts.seed ?? hashSeed("koi-pond", "tonywonguf"), {
+    rim: opts.rim,
+  });
   const bounds = rimBounds(shape);
   const shapeData = shapeUniforms(shape);
 
@@ -387,8 +433,8 @@ export async function mountPond(element, options = {}) {
   const grid = sheet.grid;
   const straight = tailPose(grid, 0, 0).frames[0];
   const lengthTexels = sheet.rects[straight * 6 + 2];
-  // The koi is 0.48 units long: the water is about 2.5 body lengths across on
-  // its short side and 3.6 on its long side.
+  // The koi is 0.82 units long: the water is about 1.6 body lengths across on
+  // its short side and 2.3 on its long side (with a rim of 0.075).
   const texelsPerUnit = lengthTexels / KOI_LENGTH;
 
   function tokens() {
@@ -475,6 +521,11 @@ export async function mountPond(element, options = {}) {
       canvas,
       stats,
       draw: fallback,
+      get colors() {
+        const { set, dark } = tokens();
+        const pc = pondColors(set, dark);
+        return POND_COLORS.map((name) => pc[name].map((v) => Math.round(v * 255)));
+      },
       set(changes) {
         Object.assign(opts, changes);
         fallback();
@@ -506,7 +557,7 @@ export async function mountPond(element, options = {}) {
   gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const U = {};
   const names =
-    "uRes uFit uRot uHarm uShape uWallInfo uStones uTones uStoneN uTheta0 uTok uLift uSheet uRect uOff uMix uKoi uBody uPar uTime uRipples uFood";
+    "uRes uFit uRot uHarm uShape uWallInfo uStones uTones uStoneN uTheta0 uCol uSeason uFloat uSheet uRect uOff uMix uKoi uBody uPar uTime uRipples uFood";
   for (const name of names.split(" "))
     U[name] = gl.getUniformLocation(program, name);
 
@@ -542,17 +593,12 @@ export async function mountPond(element, options = {}) {
   gl.uniform1f(U.uTheta0, shape.theta0);
 
   let palette = null;
+  let colors = null;
   function applyPalette() {
     const { set, dark } = tokens();
     palette = set;
-    gl.uniform3fv(U.uTok, paletteUniform(set));
-    // Stones are light against a light page and mid-gray on a dark one.
-    gl.uniform3f(
-      U.uLift,
-      dark ? 0.5 : 0.6,
-      dark ? 0.16 : 0.2,
-      dark ? 0.08 : 0.04,
-    );
+    colors = pondColors(set, dark);
+    gl.uniform3fv(U.uCol, pondColorUniform(colors));
   }
   applyPalette();
 
@@ -570,13 +616,14 @@ export async function mountPond(element, options = {}) {
     for (const event of koi.drain()) {
       const s = koi.state;
       if (event.type === "eat") addRipple(...toUnit(event.x, event.y), 0.9);
-      else if (s.depth < 0.45)
+      // A tail stroke near the surface leaves a small ring in the wake.
+      else if (s.depth < 0.6)
         addRipple(
           ...toUnit(
-            s.x - Math.cos(s.heading) * lengthTexels * 0.85,
-            s.y - Math.sin(s.heading) * lengthTexels * 0.85,
+            s.x - Math.cos(s.heading) * lengthTexels * 0.9,
+            s.y - Math.sin(s.heading) * lengthTexels * 0.9,
           ),
-          0.3 * event.strength * (1 - s.depth),
+          0.35 * event.strength * (1 - 0.6 * s.depth),
         );
     }
   }
@@ -674,6 +721,17 @@ export async function mountPond(element, options = {}) {
     gl.uniform1f(U.uTime, still() ? 7.0 : time * opts.waterSpeed);
     gl.uniform4fv(U.uRipples, ripples);
     gl.uniform4fv(U.uFood, foodUniform(koi.state, lengthTexels, toUnit));
+    gl.uniform1i(U.uSeason, seasonIndex(opts.season));
+    gl.uniform4fv(
+      U.uFloat,
+      floaterUniform(
+        floaters(
+          opts.season,
+          still() ? 7 : time * opts.waterSpeed,
+          (x, y) => waterDistance(shape, x, y),
+        ),
+      ),
+    );
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     stats.frames++;
   }
@@ -762,6 +820,12 @@ export async function mountPond(element, options = {}) {
     get palette() {
       return palette;
     },
+    /** The pond colors of the current palette, as [r, g, b] in 0..255. */
+    get colors() {
+      return POND_COLORS.map((name) =>
+        colors[name].map((v) => Math.round(v * 255)),
+      );
+    },
     set(changes) {
       Object.assign(opts, changes);
       if (changes.label) canvas.setAttribute("aria-label", changes.label);
@@ -820,8 +884,8 @@ function foodUniform(state, lengthTexels, toUnit) {
   return out;
 }
 
-// Without WebGL2: one still frame on a 2D canvas, with the same outline, stone
-// joints, palette and Bayer dither, computed on the CPU.
+// Without WebGL2: one still frame on a 2D canvas, with the same outline, flat
+// stones, pond colors and soft rim dither, computed on the CPU.
 function drawFallback(
   canvas,
   layout,
@@ -835,14 +899,11 @@ function drawFallback(
   return function draw() {
     const view = layout();
     const ctx = canvas.getContext("2d");
-    const order = paletteUniform(tokens().set);
-    const tok = (i) => [
-      order[i * 3] * 255,
-      order[i * 3 + 1] * 255,
-      order[i * 3 + 2] * 255,
-    ];
+    const { set, dark } = tokens();
+    const pc = pondColors(set, dark);
+    const col = (name) => pc[name].map((v) => Math.round(v * 255));
     const out = ctx.createImageData(view.width, view.height);
-    // The koi, drawn small on a scratch canvas, to read its pixels.
+    // The koi, drawn on a scratch canvas at the pond scale, to read its pixels.
     const [sx, sy, w, h, ox, oy] = sheet.rects.slice(frame * 6, frame * 6 + 6);
     const kw = Math.max(1, Math.round((w / texelsPerUnit) * view.scale));
     const kh = Math.max(1, Math.round((h / texelsPerUnit) * view.scale));
@@ -850,14 +911,23 @@ function drawFallback(
     scratch.width = kw;
     scratch.height = kh;
     const sctx = scratch.getContext("2d");
+    sctx.imageSmoothingEnabled = false;
     sctx.drawImage(image, sx, sy, w, h, 0, 0, kw, kh);
     const koi = sctx.getImageData(0, 0, kw, kh).data;
     const kx0 = Math.round(
-      view.cx + ((ox - sheet.head[0]) / texelsPerUnit + 0.1) * view.scale,
+      view.cx + ((ox - sheet.head[0]) / texelsPerUnit + 0.2) * view.scale,
     );
     const ky0 = Math.round(
       view.cy + ((oy - sheet.head[1]) / texelsPerUnit) * view.scale,
     );
+    const koiAlpha = (x, y) => {
+      const kx = x - kx0;
+      const ky = y - ky0;
+      if (kx < 0 || ky < 0 || kx >= kw || ky >= kh) return 0;
+      return koi[(ky * kw + kx) * 4 + 3];
+    };
+    const cell = 1 / view.scale;
+    const L = [-0.6, -0.8];
     for (let y = 0; y < view.height; y++) {
       for (let x = 0; x < view.width; x++) {
         const t = bayer(x, view.height - 1 - y);
@@ -866,8 +936,8 @@ function drawFallback(
         const d = rimDistanceFast(shape, ux, uy);
         let color = null;
         if (d > 0) {
-          const ds = rimDistanceFast(shape, ux - 0.022, uy - 0.034);
-          if (ds < 0 && t < 0.5) color = tok(0);
+          if (rimDistanceFast(shape, ux - 0.016, uy - 0.026) < 0)
+            color = col("ground");
         } else if (-d < shape.coping) {
           const theta = Math.atan2(uy, ux) - shape.rotation;
           const turn =
@@ -876,43 +946,47 @@ function drawFallback(
           const joint = shape.stones.some(
             (s) => Math.abs(turn - s.start) * 0.8 < shape.mortar,
           );
-          const v = joint
-            ? 0.22
-            : 0.7 - 0.25 * Math.max(0, -d / shape.coping - 0.7);
-          color = tok(rampIndex(v, t));
+          if (joint) color = col("gap");
+          else {
+            const stone =
+              shape.stones.find((s) => turn >= s.start && turn < s.end) ??
+              shape.stones[0];
+            color = col(stone.tone > 0 ? "stoneA" : "stoneB");
+            // The 1 px edge: the outer edge faces out, the inner edge faces in.
+            const r = Math.hypot(ux, uy) || 1;
+            const lit = (ux * L[0] + uy * L[1]) / r;
+            const edge = -d < cell ? lit : -d > shape.coping - cell ? -lit : 0;
+            if (edge > 0.25) color = col("stoneHi");
+            else if (edge < -0.25) color = col("stoneLo");
+          }
         } else {
           const inWater = -d - shape.coping;
-          const v =
-            0.38 -
-            0.34 * Math.min(1, inWater / 0.42) -
-            0.3 * Math.max(0, 1 - inWater / 0.05);
-          color = tok(v > t ? 3 : 0);
-          const kx = x - kx0;
-          const ky = y - ky0;
-          if (kx >= 0 && ky >= 0 && kx < kw && ky < kh) {
-            const i = (ky * kw + kx) * 4;
-            if (koi[i + 3] > 128) {
-              const [r, g, b] = [koi[i], koi[i + 1], koi[i + 2]];
-              const chroma = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-              const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-              color =
-                chroma > 0.3 && t < 0.8
-                  ? tok(r >= b ? 4 : 3)
-                  : tok(rampIndex(l, t));
-            }
-          }
+          const rim = 1 - inWater / 0.1;
+          color = col(rim > 0 && rim * rim * 0.8 > t ? "deep" : "water");
+          const a = koiAlpha(x, y);
+          if (a > 128) {
+            const i = ((y - ky0) * kw + (x - kx0)) * 4;
+            const [r, g, b] = [koi[i], koi[i + 1], koi[i + 2]];
+            const chroma = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+            const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+            color = col(
+              chroma > 0.22 ? "koiSpot" : l > 0.55 ? "koiLight" : "koiMid",
+            );
+          } else if (
+            Math.max(
+              koiAlpha(x + 1, y),
+              koiAlpha(x - 1, y),
+              koiAlpha(x, y + 1),
+              koiAlpha(x, y - 1),
+            ) > 128
+          )
+            color = col("outline");
         }
         if (color) out.data.set([...color, 255], (y * view.width + x) * 4);
       }
     }
     ctx.putImageData(out, 0, 0);
   };
-}
-
-function rampIndex(v, t) {
-  const s = Math.min(1, Math.max(0, v)) * 2;
-  const i = Math.floor(s);
-  return Math.min(2, i + (s - i > t ? 1 : 0));
 }
 
 function rimDistanceFast(shape, x, y) {

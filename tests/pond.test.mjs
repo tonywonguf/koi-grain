@@ -710,3 +710,270 @@ test("the rectangle distance is the nearest of the four walls", () => {
   assert.equal(koi.boundaryDistance(400, 3), -3);
   assert.equal(koi.boundaryDistance(810, 200), 10);
 });
+
+// --- Pass 7: the pixel-art pond (thin rim, big koi, pond colors, seasons) ---
+import {
+  MAX_FLOAT,
+  POND_COLORS,
+  SEASONS,
+  contrastOf,
+  ensureContrast,
+  floaterUniform,
+  floaters,
+  fromOklab,
+  hueOf,
+  mixColor,
+  pondColorUniform,
+  pondColors,
+  seasonIndex,
+  toOklab,
+} from "../web/pond-frame.js";
+import { KOI_LENGTH as POND_KOI_LENGTH } from "../web/koi-pond.js";
+
+const SITE = { rim: 0.075, koiLength: POND_KOI_LENGTH };
+
+test("the rim option sets the coping depth and keeps the same outline and stone order", () => {
+  const seed = hashSeed("koi-pond", "tonywonguf");
+  const a = pondShape(seed);
+  const b = pondShape(seed, { rim: 0.075 });
+  assert.equal(a.coping, 0.15);
+  assert.equal(b.coping, 0.075);
+  assert.deepEqual(b.harmonics, a.harmonics);
+  assert.equal(b.rotation, a.rotation);
+  assert.equal(b.theta0, a.theta0);
+  // A thinner rim gives more, shorter stones, still at most MAX_STONES.
+  assert.ok(b.stones.length > a.stones.length);
+  assert.ok(b.stones.length <= MAX_STONES);
+  // The water reaches further out.
+  assert.ok(waterDistance(b, 0.9, 0) < waterDistance(a, 0.9, 0));
+});
+
+test("the koi of the pond is the hero: at least 1.7 times the old 0.48 units", () => {
+  assert.ok(POND_KOI_LENGTH >= 0.48 * 1.7, `${POND_KOI_LENGTH}`);
+  assert.ok(POND_KOI_LENGTH <= 0.48 * 2, `${POND_KOI_LENGTH}`);
+});
+
+for (const behavior of Object.keys(STYLES)) {
+  test(`${behavior}: the big koi in the thin-rim pond keeps its head in the water and moves smoothly`, () => {
+    for (const seed of [1, 2]) {
+      const koi = pondKoi(seed, behavior, SITE);
+      let previous = { ...koi.state };
+      let worst = -Infinity;
+      for (let i = 0; i < 60 * 60; i++) {
+        koi.step(1 / 60);
+        const s = koi.state;
+        worst = Math.max(worst, koi.boundaryDistance(s.x, s.y));
+        const turn = Math.abs(Math.atan2(Math.sin(s.heading - previous.heading), Math.cos(s.heading - previous.heading)));
+        assert.ok(turn < 0.07, `${behavior} seed ${seed} heading step ${turn}`);
+        previous = { ...s };
+      }
+      assert.ok(worst <= -2 + 1e-6, `${behavior} seed ${seed}: head ${worst} px from the edge`);
+    }
+  });
+}
+
+test("the big koi still visits half of the thin-rim pond", () => {
+  // Cells of 40 px in swim space: the share of the water cells that the head reaches.
+  const cells = new Set();
+  const probe = pondKoi(4, "cruise", SITE);
+  let water = 0;
+  for (let x = 0; x < 800; x += 40)
+    for (let y = 0; y < 600; y += 40) if (probe.boundaryDistance(x + 20, y + 20) < 0) water++;
+  for (const seed of [4, 5, 6]) {
+    const koi = pondKoi(seed, "cruise", SITE);
+    for (let i = 0; i < 60 * 60; i++) {
+      koi.step(1 / 60);
+      cells.add(`${Math.floor(koi.state.x / 40)},${Math.floor(koi.state.y / 40)}`);
+    }
+  }
+  assert.ok(water > 20, `${water} water cells`);
+  assert.ok(cells.size / water >= 0.4, `visited ${cells.size} of ${water}`);
+});
+
+const hex = (c) => "#" + c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+
+test("OKLab goes there and back, and mixColor mixes in OKLab", () => {
+  for (const c of [[0, 0, 0], [1, 1, 1], [0.2, 0.5, 0.8], [0.9, 0.3, 0.1]]) {
+    const back = fromOklab(toOklab(c));
+    c.forEach((v, i) => assert.ok(near(v, back[i], 1e-6), `${c} -> ${back}`));
+  }
+  assert.deepEqual(mixColor([1, 0, 0], [0, 0, 1], 0), [1, 0, 0]);
+  assert.deepEqual(mixColor([1, 0, 0], [0, 0, 1], 1).map((v) => Math.round(v * 1e6) / 1e6), [0, 0, 1]);
+  const mid = toOklab(mixColor([0, 0, 0], [1, 1, 1], 0.5));
+  assert.ok(near(mid[0], 0.5, 1e-3), `L ${mid[0]}`);
+  // Out of gamut values are clamped to 0..1.
+  for (const v of fromOklab([0.7, 0.4, 0.4])) assert.ok(v >= 0 && v <= 1);
+});
+
+test("contrastOf, ensureContrast and hueOf", () => {
+  assert.ok(near(contrastOf([0, 0, 0], [1, 1, 1]), 21, 1e-9));
+  assert.equal(contrastOf([0.3, 0.3, 0.3], [0.3, 0.3, 0.3]), 1);
+  const c = ensureContrast([0.2, 0.2, 0.2], [0.2, 0.2, 0.2], 3, [1, 1, 1]);
+  assert.ok(contrastOf(c, [0.2, 0.2, 0.2]) >= 3);
+  // The first step that passes, not the target.
+  assert.ok(contrastOf(c, [0.2, 0.2, 0.2]) < 4, `${contrastOf(c, [0.2, 0.2, 0.2])}`);
+  // Already passing: the same color.
+  assert.deepEqual(ensureContrast([0, 0, 0], [1, 1, 1], 4.5, [1, 0, 0]), fromOklab(toOklab([0, 0, 0])));
+  // Impossible: the target.
+  assert.deepEqual(ensureContrast([0.5, 0.5, 0.5], [0.5, 0.5, 0.5], 30, [1, 1, 1]), [1, 1, 1]);
+  assert.ok(Math.abs(hueOf([0, 0.6, 0]) - 142) < 6, `green ${hueOf([0, 0.6, 0])}`);
+  assert.ok(hueOf([1, 0, 0]) < 40, `red ${hueOf([1, 0, 0])}`);
+  assert.ok(hueOf([0, 0, 1]) > 250 && hueOf([0, 0, 1]) < 275, `blue ${hueOf([0, 0, 1])}`);
+});
+
+// The 8 palettes of the site (tonywonguf.github.io src/content/palettes.json, pass 6).
+const SITE_PALETTES = {
+  winter: { light: { surface: "#eef6fb", content: "#101d21", muted: "#3c4c53", accent: "#0a6e88", signal: "#af5362" }, dark: { surface: "#0d1417", content: "#e2f2f7", muted: "#a1b5bd", accent: "#9be4fe", signal: "#f3afb6" } },
+  spring: { light: { surface: "#fbd8ab", content: "#2f4857", muted: "#4f5e66", accent: "#dc416a", signal: "#045071" }, dark: { surface: "#0b1a1f", content: "#f9ded3", muted: "#c3b2ab", accent: "#fab4b6", signal: "#a6edd0" } },
+  summer: { light: { surface: "#f9dbb4", content: "#2d2d43", muted: "#4f4c5a", accent: "#a75293", signal: "#4d887b" }, dark: { surface: "#121624", content: "#f7efd8", muted: "#c1bcae", accent: "#e4a691", signal: "#86d7d1" } },
+  autumn: { light: { surface: "#fde6c5", content: "#1e0914", muted: "#4e3b3d", accent: "#8a2f62", signal: "#aa7a22" }, dark: { surface: "#121412", content: "#e9e5c7", muted: "#b9b7a0", accent: "#eee6ab", signal: "#c5bc8e" } },
+};
+
+test("pondColors: every name, in 0..1, and the pixel-art contrast gates in all 8 palettes", () => {
+  for (const season of Object.keys(SITE_PALETTES))
+    for (const mode of ["light", "dark"]) {
+      const dark = mode === "dark";
+      const tokens = pickTokens(SITE_PALETTES[season][mode], dark);
+      const c = pondColors(tokens, dark);
+      const tag = `${season} ${mode}`;
+      assert.deepEqual(Object.keys(c).sort(), [...POND_COLORS].sort(), tag);
+      for (const name of POND_COLORS) for (const v of c[name]) assert.ok(v >= 0 && v <= 1, `${tag} ${name}`);
+      // The deep water is one clear step below the flat water (the soft rim dither shows).
+      assert.ok(contrastOf(c.water, c.deep) >= 1.3, `${tag} water/deep ${contrastOf(c.water, c.deep)}`);
+      assert.ok(luminance(c.deep) < luminance(c.water), `${tag} deep is darker`);
+      // The koi reads on the water.
+      assert.ok(contrastOf(c.koiLight, c.water) >= 4.5, `${tag} koi ${contrastOf(c.koiLight, c.water)}`);
+      assert.ok(contrastOf(c.koiSpot, c.water) >= 2.2, `${tag} spot ${contrastOf(c.koiSpot, c.water)}`);
+      // The outline is darker than the water.
+      assert.ok(luminance(c.outline) < luminance(c.water), `${tag} outline`);
+      // The stones stand out from the page; the highlight is lighter, the shadow darker.
+      assert.ok(contrastOf(c.stoneA, tokens.surface) >= 1.8, `${tag} stone/page ${contrastOf(c.stoneA, tokens.surface)}`);
+      assert.ok(luminance(c.stoneHi) > luminance(c.stoneA), `${tag} highlight`);
+      assert.ok(luminance(c.stoneLo) < luminance(c.stoneB), `${tag} stone shadow`);
+      // The seasonal floaters show on the water.
+      for (const name of ["petal", "leaf", "pad", "ice"])
+        assert.ok(contrastOf(c[name], c.water) >= 1.8, `${tag} ${name} ${contrastOf(c[name], c.water)}`);
+    }
+});
+
+test("pondColors picks the spot color that shows best, and the greenest token for the pad", () => {
+  const t = { surface: "#ffffff", content: "#111111", muted: "#777777", accent: "#1f6f2f", signal: "#ff7a50" };
+  const tokens = pickTokens(t, false);
+  const c = pondColors(tokens, false);
+  const water = c.water;
+  const best = contrastOf(tokens.accent, water) >= contrastOf(tokens.signal, water) ? "accent" : "signal";
+  assert.equal(best, "signal");
+  assert.equal(hex(c.koiSpot), hex(fromOklab(toOklab(tokens.signal))));
+  // The pad starts from the green accent.
+  assert.ok(Math.abs(hueOf(c.pad) - hueOf(tokens.accent)) < 25, `pad hue ${hueOf(c.pad)}`);
+  // The leaf starts from the warm signal (more red than blue).
+  assert.ok(Math.abs(hueOf(c.leaf) - hueOf(tokens.signal)) < 25, `leaf hue ${hueOf(c.leaf)}`);
+  const u = pondColorUniform(c);
+  assert.equal(u.length, POND_COLORS.length * 3);
+  assert.deepEqual([...u.slice(0, 3)], c.water.map((v) => Math.fround(v)));
+  assert.deepEqual([...u.slice(-3)], c.iceEdge.map((v) => Math.fround(v)));
+});
+
+test("seasonIndex maps the season names to the shader numbers", () => {
+  assert.deepEqual(SEASONS, ["", "spring", "summer", "autumn", "winter"]);
+  assert.equal(seasonIndex("spring"), 1);
+  assert.equal(seasonIndex("winter"), 4);
+  assert.equal(seasonIndex(undefined), 0);
+  assert.equal(seasonIndex("monsoon"), 0);
+});
+
+test("floaters: count per season, always in the water, they drift and turn, and are the same for the same time", () => {
+  const shape = pondShape(hashSeed("koi-pond", "tonywonguf"), { rim: 0.075 });
+  const inside = (x, y) => waterDistance(shape, x, y);
+  assert.equal(floaters("spring", 0, inside).length, 5);
+  assert.equal(floaters("summer", 0, inside).length, 2);
+  assert.equal(floaters("autumn", 0, inside).length, 3);
+  assert.equal(floaters("winter", 0, inside).length, 0);
+  assert.equal(floaters(undefined, 0, inside).length, 0);
+  for (const season of ["spring", "summer", "autumn"]) {
+    for (let t = 0; t < 600; t += 7) {
+      for (const [x, y, , size] of floaters(season, t, inside))
+        assert.ok(inside(x, y) <= -size * 1.3 + 1e-9 || inside(x, y) < -size, `${season} t ${t} at ${x},${y}`);
+    }
+    const a = floaters(season, 10, inside);
+    const b = floaters(season, 40, inside);
+    assert.deepEqual(floaters(season, 10, inside), a);
+    assert.ok(a.some((f, i) => Math.hypot(f[0] - b[i][0], f[1] - b[i][1]) > 0.01), `${season} drifts`);
+    assert.ok(a.some((f, i) => Math.abs(f[2] - b[i][2]) > 0.05), `${season} turns`);
+  }
+  // Summer: one big pad and one small one.
+  const [big, small] = floaters("summer", 0, inside);
+  assert.ok(near(small[3], big[3] * 0.55, 1e-12));
+  // A floater outside the water is pulled toward the center.
+  const pulled = floaters("spring", 0, () => 1, [0, 0]);
+  const free = floaters("spring", 0, () => -1, [0, 0]);
+  pulled.forEach(([x, y], i) => {
+    // 20 steps of 0.92: about 0.19 of the free distance from the center.
+    assert.ok(near(Math.hypot(x, y), Math.hypot(free[i][0], free[i][1]) * 0.92 ** 20, 1e-9), `${x},${y}`);
+  });
+});
+
+test("floaterUniform packs at most MAX_FLOAT floaters, and the rest have size 0", () => {
+  const u = floaterUniform([[1, 2, 3, 4], [5, 6, 7, 8]]);
+  assert.equal(u.length, MAX_FLOAT * 4);
+  assert.deepEqual([...u.slice(0, 8)], [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.ok(u.slice(8).every((v) => v === 0));
+  const many = Array.from({ length: 9 }, (_, i) => [i, i, i, i + 1]);
+  assert.equal(floaterUniform(many)[MAX_FLOAT * 4 - 1], MAX_FLOAT);
+});
+
+// --- Pass 7: pinned values (mutation gate) ---
+
+test("floaters: pinned loop values with a center that is not 0 and pulls near the rim", () => {
+  // The loop formulas set the look of the drift: a change must be on purpose.
+  const inside = (x, y) => Math.hypot(x - 0.1, y + 0.05) - 0.3;
+  const pin = {"spring":[[[0.314989062112,0.071457968194,0.7,0.034],[-0.154111425545,-0.042900003383,3.09996,0.034],[0.300305201606,-0.183779165793,5.49992,0.034],[0.087507096825,0.132435716164,7.89988,0.034],[-0.087956080073,-0.200975709394,10.29984,0.034]],[[-0.104691278624,0.070404073237,5.25,0.034],[-0.074304837653,0.126827043454,-1.45004,0.034],[0.333085472653,0.051497333057,10.04992,0.034],[0.33608944521,-0.144219263983,3.34988,0.034],[0.20839315572,-0.259248344983,14.84984,0.034]]],"summer":[[[0.219930917602,0.01775491475,0.7,0.12],[-0.097873517735,-0.044471317834,3.09996,0.066]],[[0.186470307181,0.062659831534,1.22,0.12],[-0.108024975018,-0.00891764919,2.57996,0.066]]],"autumn":[[[0.281966742172,0.052802024279,0.7,0.06],[-0.115079910581,-0.043990562864,3.09996,0.06],[0.284280785477,-0.173076832529,5.49992,0.06]],[[0.016981364162,0.155278077375,3.95,0.06],[-0.082106345701,0.058315020033,-0.15004,0.06],[0.319287369538,-0.020705347705,8.74992,0.06]]]};
+  for (const [season, byTime] of Object.entries(pin))
+    [0, 13].forEach((t, j) =>
+      floaters(season, t, inside, [0.1, -0.05]).forEach((f, i) =>
+        f.forEach((v, n) => assert.ok(near(v, byTime[j][i][n], 1e-9), `${season} t ${t} #${i}[${n}] ${v}`)),
+      ),
+    );
+});
+
+test("pondShape takes rim 0 as 0, not as the default", () => {
+  assert.equal(pondShape(7, { rim: 0 }).coping, 0);
+  assert.equal(pondShape(7).coping, 0.15);
+});
+
+test("ensureContrast keeps a color that has exactly the minimum contrast", () => {
+  const color = [0.3, 0.5, 0.2];
+  const against = [0.05, 0.05, 0.1];
+  const first = mixColor(color, [1, 1, 1], 0);
+  assert.deepEqual(ensureContrast(color, against, contrastOf(first, against), [1, 1, 1]), first);
+});
+
+test("pondColors: the outline is the deep water scaled in OKLab, and the warm and green choices", () => {
+  const base = { surface: "#101820", content: "#f0f0f0", muted: "#808080" };
+  // Outline: L, a and b all times 0.55.
+  const c = pondColors(pickTokens({ ...base, accent: "#3050ff", signal: "#ff5030" }, true), true);
+  const [L, a, b] = toOklab(c.deep);
+  const o = toOklab(c.outline);
+  assert.ok(near(o[0], L * 0.55, 2e-3) && near(o[1], a * 0.55, 2e-3) && near(o[2], b * 0.55, 2e-3), `${o} ${[L, a, b]}`);
+  const warmOf = (accent, signal) => {
+    const t = pickTokens({ ...base, accent, signal }, true);
+    const p = pondColors(t, true);
+    const lt = orderTokens(t)[2];
+    if (hex(p.leaf) === hex(ensureContrast(t.accent, p.water, 2, lt))) return "accent";
+    if (hex(p.leaf) === hex(ensureContrast(t.signal, p.water, 2, lt))) return "signal";
+    return "none";
+  };
+  assert.equal(warmOf("#3050ff", "#ff5030"), "signal"); // blue accent, red signal
+  assert.equal(warmOf("#d04040", "#e0c0a0"), "accent"); // more red than blue: 144 against 64
+  assert.equal(warmOf("#c00080", "#c0c080"), "accent"); // a tie (same red, same blue) goes to the accent
+  const padOf = (accent, signal) => {
+    const t = pickTokens({ ...base, accent, signal }, true);
+    const p = pondColors(t, true);
+    const lt = orderTokens(t)[2];
+    if (hex(p.pad) === hex(ensureContrast(t.accent, p.water, 1.8, lt))) return "accent";
+    if (hex(p.pad) === hex(ensureContrast(t.signal, p.water, 1.8, lt))) return "signal";
+    return "none";
+  };
+  assert.equal(padOf("#2f8f3f", "#3060d0"), "accent"); // green against blue
+  assert.equal(padOf("#3060d0", "#2f8f3f"), "signal");
+});

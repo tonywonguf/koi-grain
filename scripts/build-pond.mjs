@@ -3,6 +3,8 @@
 // Usage: node scripts/build-pond.mjs [--assets]
 //   --assets also copies the koi sheets (web/koi) to dist/pond/koi.
 // Needs esbuild: set ESBUILD to the binary, or have `esbuild` on the PATH.
+// Or set ROLLDOWN to the rolldown binary (for example the one of a Vite 7 site);
+// the script then builds with rolldown.
 // The script fails if the gzip size of koi-pond.js is 30 KB or more.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -21,25 +23,18 @@ const common = [
   "--target=es2020",
   "--legal-comments=none",
 ];
-execFileSync(
-  esbuild,
-  [
-    `${root}web/koi-pond.js`,
-    "--bundle",
-    `--outfile=${out}/koi-pond.js`,
-    ...common,
-  ],
-  {
-    stdio: "inherit",
-  },
-);
-execFileSync(
-  esbuild,
-  [`${root}web/pond-loader.js`, `--outfile=${out}/pond-loader.js`, ...common],
-  {
-    stdio: "inherit",
-  },
-);
+const rolldown = process.env.ROLLDOWN;
+for (const name of ["koi-pond.js", "pond-loader.js"]) {
+  const args = rolldown
+    ? [`${root}web/${name}`, "--format", "esm", "--minify", "--file", `${out}/${name}`]
+    : [
+        `${root}web/${name}`,
+        ...(name === "koi-pond.js" ? ["--bundle"] : []),
+        `--outfile=${out}/${name}`,
+        ...common,
+      ];
+  execFileSync(rolldown ?? esbuild, args, { stdio: "inherit" });
+}
 if (process.argv.includes("--assets"))
   cpSync(`${root}web/koi`, `${out}/koi`, { recursive: true });
 

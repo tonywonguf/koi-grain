@@ -93,55 +93,40 @@ async function mount(page) {
 }
 
 // Pixel facts of the pond canvas: opaque share, colors, and colors that are
-// not palette tokens.
-async function pixels(page, mode) {
-  const tokens = Object.values(PALETTE[mode]).map((hex) => {
-    const n = parseInt(hex.slice(1), 16);
-    return [n >> 16, (n >> 8) & 255, n & 255];
-  });
-  return page.evaluate((tokens) => {
+// not pond colors (pondColors of the palette, from the controller).
+async function pixels(page) {
+  return page.evaluate(() => {
+    const tokens = window.pond.colors;
     const canvas = window.pond.canvas;
     let data;
     if (window.pond.gl) {
       const gl = window.pond.gl;
       window.pond.draw();
       data = new Uint8Array(canvas.width * canvas.height * 4);
-      gl.readPixels(
-        0,
-        0,
-        canvas.width,
-        canvas.height,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        data,
-      );
+      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
     } else {
-      data = canvas
-        .getContext("2d")
-        .getImageData(0, 0, canvas.width, canvas.height).data;
+      data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
     }
     let opaque = 0;
     let stray = 0;
-    const colors = new Set();
+    const colors = new Map();
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] === 0) continue;
       opaque++;
       const c = [data[i], data[i + 1], data[i + 2]];
-      colors.add(c.join());
-      if (
-        data[i + 3] !== 255 ||
-        !tokens.some((t) => t.every((v, k) => Math.abs(v - c[k]) <= 1))
-      )
-        stray++;
+      const k = tokens.findIndex((t) => t.every((v, j) => Math.abs(v - c[j]) <= 1));
+      colors.set(k, (colors.get(k) ?? 0) + 1);
+      if (data[i + 3] !== 255 || k < 0) stray++;
     }
     return {
       opaque: opaque / (data.length / 4),
       colors: colors.size,
+      counts: Object.fromEntries(colors),
       stray,
       width: canvas.width,
       height: canvas.height,
     };
-  }, tokens);
+  });
 }
 
 const frames = (page) => page.evaluate(() => window.pond.stats.frames);
@@ -170,18 +155,23 @@ try {
 
   for (const mode of ["light", "dark"]) {
     await check(
-      `${mode}: the pond draws, and every opaque pixel is a palette token`,
+      `${mode}: the pond draws, and every opaque pixel is a pond color`,
       async () => {
         const { page, errors } = await open({ mode });
         await mount(page);
         await wait(page, 800);
-        const p = await pixels(page, mode);
+        const p = await pixels(page);
         assert.ok(
           p.opaque > 0.45 && p.opaque < 0.95,
           `opaque share ${p.opaque}`,
         );
-        assert.ok(p.colors >= 4 && p.colors <= 5, `${p.colors} colors`);
-        assert.equal(p.stray, 0, "pixels that are not tokens");
+        assert.ok(p.colors >= 8, `${p.colors} colors`);
+        assert.equal(p.stray, 0, "pixels that are not pond colors");
+        // Flat water: the water color is the largest share, and the deep color
+        // (the soft rim dither and the shadows) is much smaller.
+        const n = (i) => p.counts[i] ?? 0;
+        assert.ok(n(0) > 0.4 * p.opaque * p.width * p.height, `water ${n(0)}`);
+        assert.ok(n(1) < 0.5 * n(0), `deep ${n(1)} water ${n(0)}`);
         const label = await page
           .locator("#slot canvas")
           .getAttribute("aria-label");
@@ -204,7 +194,7 @@ try {
     const { page } = await open({ mode: "light" });
     await mount(page);
     await page.evaluate(() => window.pond.set({ mode: "dark" }));
-    const p = await pixels(page, "dark");
+    const p = await pixels(page);
     assert.equal(p.stray, 0);
     await page.close();
   });
@@ -220,6 +210,9 @@ try {
       const b = await frames(page);
       assert.ok(b - a >= 10, `only ${b - a} frames in 0.5 s`);
       const x0 = await page.evaluate(() => window.pond.koi.state.x);
+      // The koi swims while the pond is on screen (wait for a step; a slow
+      // software GL frame can take more than 100 ms).
+      await page.waitForFunction((x) => window.pond.koi.state.x !== x, x0, { timeout: 5000 });
       await page.evaluate(() => window.scrollTo(0, 0));
       await wait(page, 400);
       const c = await frames(page);
@@ -236,7 +229,6 @@ try {
       await mount(page);
       await wait(page, 500);
       assert.ok((await frames(page)) > d + 5, "no frames after coming back");
-      assert.notEqual(x0, x1);
       // A hidden tab stops the loop too.
       await page.evaluate(() => {
         Object.defineProperty(document, "hidden", {
@@ -266,7 +258,7 @@ try {
       const b = await frames(page);
       assert.ok(b - a <= 1, `${b - a} frames with reduced motion`);
       assert.ok(b <= 4, `${b} frames in all`);
-      const p = await pixels(page, "light");
+      const p = await pixels(page);
       assert.ok(p.opaque > 0.45);
       assert.equal(p.stray, 0);
       const par = await page.evaluate(() => {
@@ -299,7 +291,7 @@ try {
     await mount(page);
     await wait(page, 300);
     assert.equal(await page.evaluate(() => window.pond.stats.mode), "fallback");
-    const p = await pixels(page, "dark");
+    const p = await pixels(page);
     assert.ok(p.opaque > 0.45, `opaque share ${p.opaque}`);
     assert.ok(p.colors >= 4, `${p.colors} colors`);
     assert.equal(p.stray, 0);
@@ -401,7 +393,7 @@ try {
         box.width <= slot.width + 0.5 && box.height <= slot.height + 0.5,
       );
       assert.ok(box.width > slot.width - 8, "the canvas fills the slot");
-      const p = await pixels(page, "dark");
+      const p = await pixels(page);
       assert.ok(p.opaque > 0.45);
       assert.equal(p.stray, 0);
       // Each cell is a whole number of device pixels.
@@ -423,6 +415,70 @@ try {
       await page.close();
     },
   );
+
+  // Pass 7: the seasonal detail, the flat stones and the rim option.
+  const SEASON_COLORS = { spring: [14, 15], summer: [18, 19, 20], autumn: [16, 17], winter: [21, 22] };
+  for (const [season, names] of Object.entries(SEASON_COLORS)) {
+    await check(`${season}: the seasonal detail is drawn in its own colors`, async () => {
+      const { page, errors } = await open({ mode: "light", season, rim: 0.075 });
+      await mount(page);
+      await wait(page, 600);
+      const p = await pixels(page);
+      assert.equal(p.stray, 0);
+      const n = names.reduce((sum, i) => sum + (p.counts[i] ?? 0), 0);
+      assert.ok(n >= 6, `${season}: ${n} cells of ${names}`);
+      // The other seasons are not drawn.
+      for (const [other, list] of Object.entries(SEASON_COLORS))
+        if (other !== season)
+          for (const i of list) {
+            // Some colors are shared (petal shade = leaf); only count the ones that differ.
+            const c = await page.evaluate((k) => window.pond.colors[k], i);
+            const mine = await page.evaluate((ks) => ks.map((k) => window.pond.colors[k].join()), names);
+            if (!mine.includes(c.join())) assert.equal(p.counts[i] ?? 0, 0, `${season} draws ${other} color ${i}`);
+          }
+      if (shots) await page.locator("figure").screenshot({ path: `${shots}/e2e-${season}.png` });
+      assert.deepEqual(errors, []);
+      await page.close();
+    });
+  }
+
+  await check("set({season}) adds and removes the detail at once", async () => {
+    const { page } = await open({ mode: "dark" });
+    await mount(page);
+    // The pad color can be the same as an earlier color (for example the spot
+    // color): count the first index with the pad color, less the cells without a season.
+    const first = await page.evaluate(() => {
+      const c = window.pond.colors;
+      return c.findIndex((x) => x.join() === c[18].join());
+    });
+    const base = (await pixels(page)).counts[first] ?? 0;
+    const pad = async () => ((await pixels(page)).counts[first] ?? 0) - base;
+    assert.equal(await pad(), 0);
+    await page.evaluate(() => window.pond.set({ season: "summer", still: true }));
+    await page.evaluate(() => window.pond.set({ still: true }));
+    const still0 = await pad();
+    assert.ok(still0 > 6, `pad cells ${still0}`);
+    await page.evaluate(() => window.pond.set({ season: undefined }));
+    assert.equal(await pad(), 0);
+    await page.close();
+  });
+
+  await check("flat stones: a face, a 1 px highlight and a 1 px shadow; a thinner rim has fewer stone cells", async () => {
+    const stoneCells = async (rim) => {
+      const { page } = await open({ mode: "light", rim, still: true });
+      await mount(page);
+      const p = await pixels(page);
+      await page.close();
+      const n = (i) => p.counts[i] ?? 0;
+      assert.ok(n(6) > 20 && n(7) > 20, `highlight ${n(6)} shadow ${n(7)}`);
+      // The face is the largest stone color (no dither noise on it).
+      assert.ok(n(4) + n(5) > 2 * (n(6) + n(7)), `face ${n(4) + n(5)}`);
+      return n(4) + n(5) + n(6) + n(7) + n(8);
+    };
+    const thick = await stoneCells(0.15);
+    const thin = await stoneCells(0.075);
+    assert.ok(thin < thick * 0.65, `thin ${thin} thick ${thick}`);
+  });
 
   await check("destroy removes the canvas and stops the loop", async () => {
     const { page } = await open({ mode: "light" });

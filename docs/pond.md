@@ -13,7 +13,7 @@ The site copies these files from this repository:
 | From | To (example) | What |
 |---|---|---|
 | `dist/pond/pond-loader.js` | `/pond/pond-loader.js` | The loader, 229 bytes gzip. It has no imports. |
-| `dist/pond/koi-pond.js` | `/pond/koi-pond.js` | The pond module, 14 KB gzip. It holds the motion model and the shader. |
+| `dist/pond/koi-pond.js` | `/pond/koi-pond.js` | The pond module, 15.5 KB gzip. It holds the motion model and the shader. |
 | `web/koi/` | `/pond/koi/` | `koi.json`, the six `*-swim.webp` sheets, their `*-swim.json` files and the license files. The nightly workflow rebakes them each day. |
 
 The pond loads one sheet (55 to 67 KB) for the body that you choose.
@@ -53,10 +53,13 @@ Give the slot a size before the pond loads, so the page does not shift:
 | `still` | reduced motion | `true` draws one still frame. |
 | `label` | "A koi swims in a small stone pond." | The text alternative of the canvas (`role="img"`). |
 | `waterSpeed` | `1` | The speed of the caustics and the ripples. `0` stops them. |
+| `rim` | `0.15` | The depth of the coping stones in units. The site uses `0.075`. It does not change the random order, so the outline stays the same. |
+| `season` | none | `"spring"`, `"summer"`, `"autumn"` or `"winter"` adds a seasonal detail: petals, a lily pad, leaves or a thin ice edge. |
 
 ### The controller
 
-- `set({mode, palette, parallax, label, ...})` changes the options and draws again. The site toggle calls `pond.set({ mode: "dark" })`. After a season change with `palette: "css"`, call `pond.set({})` so that the pond reads the new tokens.
+- `set({mode, palette, parallax, label, season, ...})` changes the options and draws again. The site toggle calls `pond.set({ mode: "dark" })`. After a season change with `palette: "css"`, call `pond.set({ season })` so that the pond reads the new tokens and draws the new detail.
+- `colors` gives the pond colors of the current palette as `[r, g, b]` in 0..255, in the order of `POND_COLORS`.
 - `feed(x, y)` drops food at a point in unit space. A click or a tap on the water does the same.
 - `draw()` draws one frame. `destroy()` removes the canvas and all listeners.
 - `stats` has the frame count, the CPU time of each frame and the mode (`webgl2` or `fallback`).
@@ -71,29 +74,31 @@ Give the slot a size before the pond loads, so the page does not shift:
 2. The signed distance is the radial gap divided by the slope factor of the curve. A test compares it with the true distance to a fine polygon: the largest error near the rim is under 0.012 units. The shader uses the same formula, so the drawn water and the swim boundary of the koi agree.
 3. The coping stones are laid by arc length on the middle line of the coping, so a stone on a tight bend is not shorter on the screen. Each stone has a random length (0.6 to 1.5 of the mean), depth (0.86 to 1.14), a small step past the rim, a skew of its inner edge, and a tone. The default pond has 16 stones. They close the ring with no gap.
 
-### The layers, from the outside in
+### The layers, from the outside in (pass 7: clean pixel art)
 
-1. Ground: transparent, so the page background shows. The stones throw a drop shadow to the bottom right, drawn as a Bayer alpha in the dark token.
-2. Coping stones: each stone is lit from the top left. The edge that faces the light is lighter, the far edge darker, over a bevel of about 1.6 cells. The corners are round. Two noise layers add wear and grain. A contact shadow darkens each stone next to a joint.
-3. Mortar: joints of at least one cell between the stones.
-4. Overhang shadow: the stones on the side of the light throw a shadow on the water below them.
-5. Submerged wall: brick courses of at least 4 x 9 cells, with joints of one cell, go down below the stones and fade into the water.
-6. Water: darker toward the middle (deeper), with slow caustics and the ripples of strokes and meals.
-7. The koi and its shadow on the bottom. The shadow is nearer and darker when the koi is deep. A deep koi takes some water color.
-8. Food floats above the koi.
+1. Ground: transparent, so the page background shows. The stones throw a solid pixel drop shadow to the bottom right.
+2. Coping stones: each stone is one flat color (two tones, by stone), with a 1 px highlight on the edge that faces the light (top left) and a 1 px shadow on the far edge. The corners are round. There is no noise or dither on the stones.
+3. Joints: at least one cell between the stones, in a dark gap color.
+4. Overhang shadow: the stones on the side of the light throw a hard shadow on the water below them.
+5. Water: one flat dark color. Only near the rim, where the water is deeper, a soft Bayer dither goes to the deep color over 0.1 units.
+6. Caustic glints and ripple rings: a few thin bright lines in slow moving patches, and 1-cell rings from meals and from the tail strokes in the wake of the koi.
+7. The koi shadow on the pond floor: a solid copy of the koi in the deep color, down and right. It is nearer when the koi is deep.
+8. The koi: one sample per cell (crisp), in 3 solid tones (light, mid and the spot color), with a 1 px outline. The koi is 0.82 units long (0.48 before pass 7).
+9. The seasonal detail on the surface: 5 petals (spring), a big and a small lily pad with a flower (summer), 3 leaves (autumn), or a thin, patchy ice edge along the stones (winter). The floaters drift slowly on closed loops and stay in the water (`floaters` in `pond-frame.js`).
+10. Food floats on top.
 
 The koi swims in the water inside the stones and a little under them (the overhang, 0.035 units). The stones are drawn over the koi, so it can slip under the edge, as in a real pond.
 
-### One dither, one palette
+### The pond colors
 
-The canvas has one pixel per dither cell, and CSS scales it up with `image-rendering: pixelated`. Each opaque pixel is one of the five tokens. No other color is possible:
+The canvas has one pixel per cell, and CSS scales it up with `image-rendering: pixelated`. Each opaque pixel is one of the 23 pond colors of `pondColors(tokens, dark)` in `pond-frame.js` (`POND_COLORS` gives the names). Each pond color is a token, or a mix of two tokens in OKLab:
 
-- The three neutral tokens (surface, content, muted) are sorted by luminance into dark, mid and light. The pond then takes its contrast from the colors, not from their names, so the same code works in light and dark mode.
-- Stones and mortar use the neutral ramp dark - mid - light. The water uses dark and accent. The caustic highlights use accent and light.
-- The koi colors go to the palette: strong warm colors to signal, strong cool colors to accent, the rest to the neutral ramp from mid to light. Dark marks go to mid, so they stay apart from dark water.
-- The choice between two tokens is the standard 8x8 Bayer matrix (first row 0 32 8 40 2 34 10 42), the same matrix as in `bayer(x, y)` of `koi-pond.js`. A second, shifted threshold picks between layers (wall or water, koi or water).
+- The three neutral tokens (surface, content, muted) are sorted by luminance into dark, mid and light, so the same code works in light and dark mode.
+- The water is the dark token with a trace of the accent. The deep water is one clear step darker (1.3:1 or more), so the soft rim dither shows.
+- The koi spot color is the one of accent and signal that shows best on the water (2.2:1 or more). The lily pad starts from the token nearest to green, the petals and leaves from the warmer token. A color that does not show on the water moves toward the light token until it does.
+- The only dither is the soft rim band; it uses the standard 8x8 Bayer matrix (first row 0 32 8 40 2 34 10 42), the same as `bayer(x, y)` of `koi-pond.js`.
 
-The e2e test reads every pixel of the canvas in light and dark mode, with a palette that is not the default, and requires that each opaque pixel is a token.
+A component test checks the contrast gates of the pond colors in the 8 palettes of the site. The e2e test reads every pixel of the canvas and requires that each opaque pixel is a pond color, that the flat water is the largest share, and that each season draws its own detail.
 
 ## Parallax (G3)
 
@@ -153,6 +158,15 @@ The cost is one step of delay: the drawn pose is 16.7 ms behind the clock.
 | Pond | 220 x 146 | 8.8 ms | 8.5 to 9.5 ms | 0.54 ms | 0.50 ms |
 
 The pond canvas has one pixel per cell, so its size does not grow with the device pixel ratio. On SwiftShader, the old renderer drew 102 frames in 4 s at 1x (frame gap p95 50 ms) and 28 at 3x (p95 217 to 267 ms). The pond drew 236 to 239 frames in 4 s at both ratios (p95 16.8 ms). The GPU times are close to the cost of the pixel read itself.
+
+Pass 7 (pixel-art pond), same method, the median of 3 runs of 60 draws, SwiftShader, the summer detail on:
+
+| Slot | Canvas (cells) | Pass 6 pond | Pass 7 pond |
+|---|---|---|---|
+| Phone, 343 CSS px, DPR 3 | old: 114 x 84 (3 px cells); new: 171 x 126 (2 px cells) | 3.3 ms | 8.5 ms |
+| Desktop, 725 CSS px, DPR 1 | 241 x 177 (3 px cells) | 11.1 ms | 12.9 ms |
+
+At the same canvas size the new shader costs about 17 % more (the koi outline takes 5 samples per cell). The site uses 2 px cells on a phone, so the phone pond has 2.25 times more cells. Both stay under one 60 Hz frame on the CPU renderer.
 
 ## Speed and fallbacks (G5)
 

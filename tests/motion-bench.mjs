@@ -17,10 +17,12 @@ const LENGTH = 139;
 const KOI_LENGTH = 0.48;
 
 /** The pond of the module, in swim space. */
-export function pondKoi(pathSeed, behavior = "dart") {
-  const shape = pondShape(hashSeed("koi-pond", "tonywonguf"));
+export function pondKoi(pathSeed, behavior = "dart", options = {}) {
+  const shape = pondShape(hashSeed("koi-pond", "tonywonguf"), {
+    rim: options.rim,
+  });
   const b = rimBounds(shape);
-  const k = LENGTH / KOI_LENGTH;
+  const k = LENGTH / (options.koiLength ?? KOI_LENGTH);
   return createKoi({
     width: (b[2] - b[0]) * k,
     height: (b[3] - b[1]) * k,
