@@ -132,6 +132,10 @@ export function personality(seed) {
  *   behavior: a key of STYLES (default "cruise")
  *   seed: the koi's personality seed (account and day)
  *   pathSeed: the seed of this visit's random path (default: seed)
+ *   boundary: optional { distance(x, y), center: [x, y] } for a pond that is not
+ *     a rectangle. distance gives the signed distance to the pond edge in pond
+ *     pixels, negative inside. The pond must be star-shaped around the center.
+ *     width and height are then the box of the pond.
  */
 export function createKoi(options) {
   const style = STYLES[options.behavior] ?? STYLES.cruise;
@@ -140,7 +144,41 @@ export function createKoi(options) {
   const length = options.length;
   let width = options.width;
   let height = options.height;
-  const margin = () => Math.min(0.6 * length, 0.3 * Math.min(width, height));
+  const boundary = options.boundary ?? null;
+  // A walled pond is small and has no hidden margin, so the koi reacts to the
+  // edge later and comes closer to it. Its body can slip under the stones.
+  const tight = boundary ? 0.55 : 1;
+  const margin = () =>
+    tight * Math.min(0.6 * length, 0.3 * Math.min(width, height));
+  // With a boundary: the distance of a point inside the edge (negative outside)
+  // and the outward unit normal there, from central differences.
+  const inside = (x, y) => -boundary.distance(x, y);
+  function outward(x, y) {
+    const e = 0.5;
+    const gx = boundary.distance(x + e, y) - boundary.distance(x - e, y);
+    const gy = boundary.distance(x, y + e) - boundary.distance(x, y - e);
+    const n = Math.hypot(gx, gy) || 1;
+    return [gx / n, gy / n];
+  }
+  // Move a point in until it is `gap` inside the edge.
+  function keepIn(point, gap) {
+    for (let i = 0; i < 4; i++) {
+      const d = inside(point.x, point.y);
+      if (d >= gap) return;
+      const [nx, ny] = outward(point.x, point.y);
+      point.x -= nx * (gap - d);
+      point.y -= ny * (gap - d);
+    }
+  }
+  // A random point at least `gap` inside the pond.
+  function randomInside(gap) {
+    for (let i = 0; i < 64; i++) {
+      const x = r.range(0, width);
+      const y = r.range(0, height);
+      if (inside(x, y) >= gap) return { x, y };
+    }
+    return { x: boundary.center[0], y: boundary.center[1] };
+  }
 
   // Five current waves with random directions and slow drift.
   const waves = Array.from({ length: 5 }, () => {
@@ -157,14 +195,19 @@ export function createKoi(options) {
 
   // The koi starts away from the walls and heads roughly toward the middle.
   const m = Math.min(length, 0.35 * Math.min(width, height));
-  const startX = r.range(m, width - m);
-  const startY = r.range(m, height - m);
+  const start = boundary
+    ? randomInside(m)
+    : { x: r.range(m, width - m), y: r.range(m, height - m) };
+  const startX = start.x;
+  const startY = start.y;
+  const center = () => (boundary ? boundary.center : [width / 2, height / 2]);
   const state = {
     time: 0,
     x: startX,
     y: startY,
     heading:
-      Math.atan2(height / 2 - startY, width / 2 - startX) + r.range(-1.2, 1.2),
+      Math.atan2(center()[1] - startY, center()[0] - startX) +
+      r.range(-1.2, 1.2),
     turnRate: 0,
     turnAccel: 0,
     wander: 0,
@@ -210,7 +253,7 @@ export function createKoi(options) {
   // the steering does not overshoot and swing from side to side.
   function wallTurn() {
     const heading = state.heading + 0.5 * state.turnRate;
-    const ahead = 0.6 * length + 1.6 * state.speed;
+    const ahead = (0.6 * length + 1.6 * state.speed) * tight;
     const ax = state.x + Math.cos(heading) * ahead;
     const ay = state.y + Math.sin(heading) * ahead;
     const edge =
@@ -221,21 +264,27 @@ export function createKoi(options) {
     };
     // The head itself also feels the walls, more strongly, so the whole body
     // stays in view and not only the look-ahead point.
-    const near = 1.1 * length;
+    const near = 1.1 * length * tight;
     const pushHead = (distance) => {
       const t = Math.min(Math.max(1 - distance / near, 0), 1);
       return 2.5 * t * t;
     };
-    const fx =
-      push(ax) -
-      push(width - ax) +
-      pushHead(state.x) -
-      pushHead(width - state.x);
-    const fy =
-      push(ay) -
-      push(height - ay) +
-      pushHead(state.y) -
-      pushHead(height - state.y);
+    let fx;
+    let fy;
+    if (boundary) {
+      // The push points inward, along the edge normal at each point.
+      const pa = push(inside(ax, ay));
+      const ph = pushHead(inside(state.x, state.y));
+      const na = pa > 0 ? outward(ax, ay) : [0, 0];
+      const nh = ph > 0 ? outward(state.x, state.y) : [0, 0];
+      fx = -pa * na[0] - ph * nh[0];
+      fy = -pa * na[1] - ph * nh[1];
+    } else {
+      fx =
+        push(ax) - push(width - ax) + pushHead(state.x) - pushHead(width - state.x);
+      fy =
+        push(ay) - push(height - ay) + pushHead(state.y) - pushHead(height - state.y);
+    }
     if (fx === 0 && fy === 0) {
       state.wallStrength = 0;
       wallSide = 0;
@@ -279,7 +328,8 @@ export function createKoi(options) {
   // back into the pond. A koi then never slides along a wall or sticks in a
   // corner. The turn starts with a stroke, so it looks like a quick flip.
   function uTurn(h) {
-    const toCenter = Math.atan2(height / 2 - state.y, width / 2 - state.x);
+    const [cx, cy] = center();
+    const toCenter = Math.atan2(cy - state.y, cx - state.x);
     const off = angleTo(state.heading, toCenter);
     const rate = () => state.turning * (2.2 + 0.6 * state.stroke);
     if (state.turning !== 0) {
@@ -292,9 +342,11 @@ export function createKoi(options) {
       }
       return 0;
     }
-    const edge = Math.min(state.x, state.y, width - state.x, height - state.y);
+    const edge = boundary
+      ? inside(state.x, state.y)
+      : Math.min(state.x, state.y, width - state.x, height - state.y);
     const reach = Math.min(
-      0.5 * length + 0.9 * state.speed,
+      (0.5 * length + 0.9 * state.speed) * tight,
       0.35 * Math.min(width, height),
     );
     const outward = Math.abs(off) > 1.9;
@@ -338,7 +390,9 @@ export function createKoi(options) {
   // that a fast koi would otherwise fall into, and it takes the koi everywhere.
   function pickInterest() {
     const m = margin();
-    state.interest = { x: r.range(m, width - m), y: r.range(m, height - m) };
+    state.interest = boundary
+      ? randomInside(m)
+      : { x: r.range(m, width - m), y: r.range(m, height - m) };
     interestLeft = r.range(5, 14);
   }
   function interestTurn(h) {
@@ -447,8 +501,11 @@ export function createKoi(options) {
     state.x += (Math.cos(state.heading) * state.speed + u) * h;
     state.y += (Math.sin(state.heading) * state.speed + v) * h;
     // A hard limit that the steering should never need: the head stays in the pond.
-    state.x = Math.min(Math.max(state.x, 2), width - 2);
-    state.y = Math.min(Math.max(state.y, 2), height - 2);
+    if (boundary) keepIn(state, 2);
+    else {
+      state.x = Math.min(Math.max(state.x, 2), width - 2);
+      state.y = Math.min(Math.max(state.y, 2), height - 2);
+    }
 
     // Tail beat: slow while gliding, fast in a stroke, a little faster in turns.
     const beat = 0.7 + 2.1 * state.stroke + 0.25 * Math.abs(state.turnRate);
@@ -503,6 +560,7 @@ export function createKoi(options) {
     resize(newWidth, newHeight) {
       width = newWidth;
       height = newHeight;
+      if (boundary) return keepIn(state, 2);
       state.x = Math.min(Math.max(state.x, 2), width - 2);
       state.y = Math.min(Math.max(state.y, 2), height - 2);
     },
@@ -513,15 +571,24 @@ export function createKoi(options) {
     feed(x, y) {
       // Food in the outer band is moved in, where the koi can reach it.
       const band = Math.min(0.4 * length, 0.25 * Math.min(width, height));
-      const food = {
-        x: Math.min(Math.max(x, band), width - band),
-        y: Math.min(Math.max(y, band), height - band),
-        born: state.time,
-      };
+      const food = boundary
+        ? { x, y, born: state.time }
+        : {
+            x: Math.min(Math.max(x, band), width - band),
+            y: Math.min(Math.max(y, band), height - band),
+            born: state.time,
+          };
+      if (boundary) keepIn(food, band);
       state.foods.push(food);
       while (state.foods.length > MAX_FOOD) state.foods.shift();
       updateFood();
       if (strokeLeft <= 0) startStroke(1);
+    },
+    /** The signed distance of a point to the pond edge, negative inside. */
+    boundaryDistance(x, y) {
+      return boundary
+        ? boundary.distance(x, y)
+        : -Math.min(x, y, width - x, height - y);
     },
     /** Remove and return the events since the last call: strokes and meals. */
     drain() {

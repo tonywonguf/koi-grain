@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>koi pond</title>
+    <link rel="icon" href="data:," />
+    <style>
+      /* Example season tokens, as the site gives them. */
+      :root {
+        --surface: #f3efe6;
+        --content: #1d2321;
+        --muted: #8a8f86;
+        --accent: #2f7d72;
+        --signal: #d2552f;
+        color-scheme: light;
+      }
+      :root[data-mode="dark"] {
+        --surface: #121615;
+        --content: #e9e5da;
+        --muted: #6f746c;
+        --accent: #5fb3a3;
+        --signal: #f07a4f;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--surface);
+        color: var(--content);
+        font:
+          16px/1.55 ui-sans-serif,
+          system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 40px 20px 120px;
+      }
+      .about {
+        display: grid;
+        grid-template-columns: 1fr minmax(260px, 440px);
+        gap: 40px;
+        align-items: center;
+      }
+      @media (max-width: 720px) {
+        .about {
+          grid-template-columns: 1fr;
+        }
+      }
+      .pond {
+        width: 100%;
+        aspect-ratio: 3 / 2;
+      }
+      figcaption {
+        margin-top: 10px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .bar {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-bottom: 32px;
+      }
+      button {
+        font: inherit;
+        font-size: 13px;
+        color: var(--content);
+        background: transparent;
+        border: 1px solid var(--muted);
+        border-radius: 999px;
+        padding: 4px 12px;
+        cursor: pointer;
+      }
+      .spacer {
+        height: 140vh;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="bar">
+        <button id="mode" type="button">Dark mode</button>
+        <button id="parallax" type="button" aria-pressed="true">
+          Parallax on
+        </button>
+      </div>
+      <section class="about" aria-labelledby="about-title">
+        <div>
+          <h2 id="about-title">About</h2>
+          <p>
+            Demo text for the About section. The pond on the right uses the
+            season tokens of the page.
+          </p>
+        </div>
+        <figure style="margin: 0">
+          <div class="pond" id="pond" data-koi-pond></div>
+          <figcaption>
+            This koi grows from my GitHub activity, rebuilt daily.
+          </figcaption>
+        </figure>
+      </section>
+      <div class="spacer"></div>
+    </main>
+    <script type="module">
+      import { lazyPond } from "./pond-loader.js";
+      const params = new URLSearchParams(location.search);
+      if (params.get("mode") === "dark")
+        document.documentElement.dataset.mode = "dark";
+      const options = {
+        base: "koi",
+        mode:
+          document.documentElement.dataset.mode === "dark" ? "dark" : "light",
+        body: params.get("body") ?? "white",
+        cell: Number(params.get("cell") ?? 2),
+        parallax: params.get("parallax") !== "off",
+      };
+      if (params.has("seed")) options.seed = Number(params.get("seed"));
+      if (params.has("path")) options.pathSeed = Number(params.get("path"));
+      if (params.get("blend") === "off") options.tailBlend = false;
+      if (params.get("fixed") === "off") options.fixedStep = false;
+      const src = new URL(
+        params.get("src") ?? "./koi-pond.js",
+        import.meta.url,
+      );
+      window.pondReady = lazyPond(
+        document.getElementById("pond"),
+        options,
+        src,
+      ).then((pond) => {
+        window.pond = pond;
+        return pond;
+      });
+      document.getElementById("mode").onclick = async () => {
+        const dark = document.documentElement.dataset.mode !== "dark";
+        document.documentElement.dataset.mode = dark ? "dark" : "light";
+        document.getElementById("mode").textContent = dark
+          ? "Light mode"
+          : "Dark mode";
+        (await window.pondReady).set({ mode: dark ? "dark" : "light" });
+      };
+      document.getElementById("parallax").onclick = async (event) => {
+        const on = event.target.getAttribute("aria-pressed") !== "true";
+        event.target.setAttribute("aria-pressed", String(on));
+        event.target.textContent = on ? "Parallax on" : "Parallax off";
+        (await window.pondReady).set({ parallax: on });
+      };
+    </script>
+  </body>
+</html>
