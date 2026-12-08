@@ -341,6 +341,7 @@ const FOOD_RADIUS = 0.03;
  *   parallax: true or false (default true; always off for reduced motion)
  *   still: true forces one still frame (default: prefers-reduced-motion)
  *   label: the text alternative of the canvas
+ *   waterSpeed: the speed of the caustics and ripples (default 1; 0 stops them)
  *   tailBlend, fixedStep: true (default); false only to measure the old motion
  * Returns a controller: set({palette, mode, body, parallax}), feed(x, y) in unit
  * space, draw(), stats, destroy().
@@ -353,6 +354,7 @@ export async function mountPond(element, options = {}) {
     body: "white",
     cell: 2,
     parallax: true,
+    waterSpeed: 1,
     tailBlend: true,
     fixedStep: true,
     label: "A koi swims in a small stone pond.",
@@ -561,7 +563,7 @@ export async function mountPond(element, options = {}) {
   const ripples = new Float32Array(32);
   let rippleNext = 0;
   function addRipple(x, y, strength) {
-    ripples.set([x, y, time, strength], rippleNext * 4);
+    ripples.set([x, y, time * opts.waterSpeed, strength], rippleNext * 4);
     rippleNext = (rippleNext + 1) % 8;
   }
   function handleEvents() {
@@ -669,7 +671,7 @@ export async function mountPond(element, options = {}) {
     gl.uniform4f(U.uKoi, kx, ky, Math.cos(p.heading), Math.sin(p.heading));
     gl.uniform3f(U.uBody, texelsPerUnit, p.bend / lengthTexels, p.depth);
     gl.uniform2f(U.uPar, offset[0], offset[1]);
-    gl.uniform1f(U.uTime, still() ? 7.0 : time);
+    gl.uniform1f(U.uTime, still() ? 7.0 : time * opts.waterSpeed);
     gl.uniform4fv(U.uRipples, ripples);
     gl.uniform4fv(U.uFood, foodUniform(koi.state, lengthTexels, toUnit));
     gl.drawArrays(gl.TRIANGLES, 0, 3);

@@ -23,10 +23,14 @@ const OLD = PAGE(`
   document.getElementById("slot").append(canvas);
   window.view = await mountKoi(canvas, { base: "/koi", body: "white", effect: "bayer", grain: 0.02 });
 `);
-const NEW = PAGE(`
+const POND = (options) =>
+  PAGE(`
   import { mountPond } from "/koi-pond.js";
-  window.view = await mountPond(document.getElementById("slot"), { base: "/koi", mode: "light", parallax: false });
+  window.view = await mountPond(document.getElementById("slot"),
+    { base: "/koi", mode: "light", pathSeed: 7, ...${JSON.stringify(options)} });
 `);
+const NEW = POND({ parallax: false });
+const PARALLAX = POND({ parallax: true });
 
 async function measure(name, html, scale) {
   const page = await browser.newPage({
@@ -93,10 +97,53 @@ async function measure(name, html, scale) {
   await page.close();
 }
 
+// The tail with and without the phase blend: changed pixels in a box around
+// the koi, frame by frame, with a fixed 1/60 s clock.
+async function tail(name, options) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await page.route("**/test.html", (route) =>
+    route.fulfill({ contentType: "text/html", body: POND({ parallax: false, waterSpeed: 0, ...options }) }),
+  );
+  await page.goto(`${server.url}/test.html`);
+  await page.waitForFunction(() => window.view, null, { timeout: 20000 });
+  results[name] = await page.evaluate(() => {
+    const { gl, canvas, koi, shape } = window.view;
+    const w = canvas.width;
+    const h = canvas.height;
+    let previous = null;
+    const changes = [];
+    for (let i = 0; i < 240; i++) {
+      window.view.stepAndDraw(1 / 60);
+      const data = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      if (previous) {
+        let changed = 0;
+        for (let k = 0; k < data.length; k += 4)
+          if (data[k] !== previous[k] || data[k + 1] !== previous[k + 1] || data[k + 2] !== previous[k + 2]) changed++;
+        changes.push(changed);
+      }
+      previous = data;
+    }
+    const sorted = [...changes].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    return {
+      median,
+      maxOverMedian: +(sorted.at(-1) / median).toFixed(2),
+      p95OverMedian: +(sorted[Math.floor(sorted.length * 0.95)] / median).toFixed(2),
+      quietFrames: changes.filter((c) => c < median * 0.5).length,
+      frames: changes.length,
+    };
+  });
+  await page.close();
+}
+
 try {
+  await tail("tail/nearest-phase", { tailBlend: false });
+  await tail("tail/blend", { tailBlend: true });
   for (const scale of [1, 3]) {
     await measure("old", OLD, scale);
     await measure("pond", NEW, scale);
+    if (scale === 1) await measure("pond+parallax", PARALLAX, scale);
   }
 } finally {
   await browser.close();

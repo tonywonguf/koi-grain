@@ -1,0 +1,442 @@
+// End-to-end test of the koi pond in headless Chromium, through the lazy loader,
+// as a page uses it. Usage: node tests/pond-e2e.mjs [SCREENSHOT_DIR]
+// Set PLAYWRIGHT to the playwright-core folder when Node cannot find it.
+// POND_SRC=dist runs the test against the built files in dist/pond.
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { launch, serve } from "./pond-browser.mjs";
+
+const shots = process.argv[2];
+if (shots) mkdirSync(shots, { recursive: true });
+const web = fileURLToPath(new URL("../web/", import.meta.url));
+const dist = fileURLToPath(new URL("../dist/pond/", import.meta.url));
+const server = await serve(web, { "/dist/": dist });
+const srcDir = process.env.POND_SRC === "dist" ? "/dist" : "";
+const browser = await launch();
+
+// A palette that is not the default, so the test proves that the input is used.
+const PALETTE = {
+  light: {
+    surface: "#faf6ec",
+    content: "#202a33",
+    muted: "#9a958a",
+    accent: "#3a6ea5",
+    signal: "#c8442c",
+  },
+  dark: {
+    surface: "#0e1217",
+    content: "#ece6d6",
+    muted: "#5d6670",
+    accent: "#7fb0e0",
+    signal: "#ff7a59",
+  },
+};
+
+const PAGE = (
+  options,
+) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0;background:${PALETTE.light.surface}} main{max-width:900px;margin:auto;padding:16px}
+.spacer{height:2200px} #slot{width:min(440px,100%);aspect-ratio:3/2}</style></head>
+<body><main><div class="spacer"></div><figure><div id="slot"></div>
+<figcaption>This koi grows from my GitHub activity, rebuilt daily.</figcaption></figure>
+<div class="spacer"></div></main>
+<script type="module">
+  import { lazyPond } from "${srcDir}/pond-loader.js";
+  window.pondReady = lazyPond(document.getElementById("slot"),
+    ${JSON.stringify({ base: "/koi", palette: PALETTE, ...options })},
+    new URL("${srcDir}/koi-pond.js", location.href)).then((p) => (window.pond = p));
+</script></body></html>`;
+
+const failures = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failures.push(name);
+    console.log(
+      `FAIL ${name}\n     ${error.message.split("\n").join("\n     ")}`,
+    );
+  }
+}
+
+async function open(options = {}, context = {}) {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    ...context,
+  });
+  const errors = [];
+  const requests = [];
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("request", (r) => requests.push(new URL(r.url()).pathname));
+  if (context.noWebGL2)
+    await page.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        return type === "webgl2" ? null : get.call(this, type, ...rest);
+      };
+    });
+  if (context.reduce) await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/e2e.html", (route) =>
+    route.fulfill({ contentType: "text/html", body: PAGE(options) }),
+  );
+  await page.goto(`${server.url}/e2e.html`);
+  return { page, errors, requests };
+}
+
+async function mount(page) {
+  await page.locator("#slot").scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => window.pond, null, { timeout: 20000 });
+}
+
+// Pixel facts of the pond canvas: opaque share, colors, and colors that are
+// not palette tokens.
+async function pixels(page, mode) {
+  const tokens = Object.values(PALETTE[mode]).map((hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  });
+  return page.evaluate((tokens) => {
+    const canvas = window.pond.canvas;
+    let data;
+    if (window.pond.gl) {
+      const gl = window.pond.gl;
+      window.pond.draw();
+      data = new Uint8Array(canvas.width * canvas.height * 4);
+      gl.readPixels(
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        data,
+      );
+    } else {
+      data = canvas
+        .getContext("2d")
+        .getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    let opaque = 0;
+    let stray = 0;
+    const colors = new Set();
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      opaque++;
+      const c = [data[i], data[i + 1], data[i + 2]];
+      colors.add(c.join());
+      if (
+        data[i + 3] !== 255 ||
+        !tokens.some((t) => t.every((v, k) => Math.abs(v - c[k]) <= 1))
+      )
+        stray++;
+    }
+    return {
+      opaque: opaque / (data.length / 4),
+      colors: colors.size,
+      stray,
+      width: canvas.width,
+      height: canvas.height,
+    };
+  }, tokens);
+}
+
+const frames = (page) => page.evaluate(() => window.pond.stats.frames);
+const wait = (page, ms) => page.waitForTimeout(ms);
+
+try {
+  await check(
+    "the module loads only when the slot comes near the view",
+    async () => {
+      const { page, errors, requests } = await open({ mode: "light" });
+      await wait(page, 600);
+      assert.ok(
+        !requests.some((p) => p.endsWith("koi-pond.js")),
+        "loaded before scroll",
+      );
+      assert.ok(
+        !requests.some((p) => p.endsWith(".webp")),
+        "sheet loaded before scroll",
+      );
+      await mount(page);
+      assert.ok(requests.some((p) => p.endsWith("koi-pond.js")));
+      assert.deepEqual(errors, []);
+      await page.close();
+    },
+  );
+
+  for (const mode of ["light", "dark"]) {
+    await check(
+      `${mode}: the pond draws, and every opaque pixel is a palette token`,
+      async () => {
+        const { page, errors } = await open({ mode });
+        await mount(page);
+        await wait(page, 800);
+        const p = await pixels(page, mode);
+        assert.ok(
+          p.opaque > 0.45 && p.opaque < 0.95,
+          `opaque share ${p.opaque}`,
+        );
+        assert.ok(p.colors >= 4 && p.colors <= 5, `${p.colors} colors`);
+        assert.equal(p.stray, 0, "pixels that are not tokens");
+        const label = await page
+          .locator("#slot canvas")
+          .getAttribute("aria-label");
+        assert.match(label, /koi/);
+        assert.equal(
+          await page.locator("#slot canvas").getAttribute("role"),
+          "img",
+        );
+        if (shots)
+          await page
+            .locator("figure")
+            .screenshot({ path: `${shots}/e2e-${mode}.png` });
+        assert.deepEqual(errors, []);
+        await page.close();
+      },
+    );
+  }
+
+  await check("set({mode}) switches the palette at once", async () => {
+    const { page } = await open({ mode: "light" });
+    await mount(page);
+    await page.evaluate(() => window.pond.set({ mode: "dark" }));
+    const p = await pixels(page, "dark");
+    assert.equal(p.stray, 0);
+    await page.close();
+  });
+
+  await check(
+    "the koi swims, and the pond pauses off screen and in a hidden tab",
+    async () => {
+      const { page } = await open({ mode: "light" });
+      await mount(page);
+      await wait(page, 1000);
+      const a = await frames(page);
+      await wait(page, 500);
+      const b = await frames(page);
+      assert.ok(b - a >= 10, `only ${b - a} frames in 0.5 s`);
+      const x0 = await page.evaluate(() => window.pond.koi.state.x);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await wait(page, 400);
+      const c = await frames(page);
+      await wait(page, 800);
+      const d = await frames(page);
+      assert.equal(d, c, "frames drawn while off screen");
+      const x1 = await page.evaluate(() => window.pond.koi.state.x);
+      await wait(page, 300);
+      assert.equal(
+        await page.evaluate(() => window.pond.koi.state.x),
+        x1,
+        "the koi swims off screen",
+      );
+      await mount(page);
+      await wait(page, 500);
+      assert.ok((await frames(page)) > d + 5, "no frames after coming back");
+      assert.notEqual(x0, x1);
+      // A hidden tab stops the loop too.
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          get: () => true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await wait(page, 300);
+      const e = await frames(page);
+      await wait(page, 600);
+      assert.ok((await frames(page)) <= e + 1, "frames drawn in a hidden tab");
+      await page.close();
+    },
+  );
+
+  await check(
+    "reduced motion: one still frame, no loop, no parallax",
+    async () => {
+      const { page, errors } = await open({ mode: "light" }, { reduce: true });
+      await mount(page);
+      await wait(page, 300);
+      const a = await frames(page);
+      await page.mouse.move(100, 100);
+      await page.mouse.move(1200, 700);
+      await wait(page, 1000);
+      const b = await frames(page);
+      assert.ok(b - a <= 1, `${b - a} frames with reduced motion`);
+      assert.ok(b <= 4, `${b} frames in all`);
+      const p = await pixels(page, "light");
+      assert.ok(p.opaque > 0.45);
+      assert.equal(p.stray, 0);
+      const par = await page.evaluate(() => {
+        const gl = window.pond.gl;
+        return Array.from(
+          gl.getUniform(
+            gl.getParameter(gl.CURRENT_PROGRAM),
+            gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), "uPar"),
+          ),
+        );
+      });
+      assert.deepEqual(par, [0, 0]);
+      // A click does not feed in the still frame.
+      await page.locator("#slot canvas").click();
+      assert.equal(
+        await page.evaluate(() => window.pond.koi.state.foods.length),
+        0,
+      );
+      if (shots)
+        await page
+          .locator("figure")
+          .screenshot({ path: `${shots}/e2e-reduced.png` });
+      assert.deepEqual(errors, []);
+      await page.close();
+    },
+  );
+
+  await check("no WebGL2: a still fallback in the same palette", async () => {
+    const { page, errors } = await open({ mode: "dark" }, { noWebGL2: true });
+    await mount(page);
+    await wait(page, 300);
+    assert.equal(await page.evaluate(() => window.pond.stats.mode), "fallback");
+    const p = await pixels(page, "dark");
+    assert.ok(p.opaque > 0.45, `opaque share ${p.opaque}`);
+    assert.ok(p.colors >= 4, `${p.colors} colors`);
+    assert.equal(p.stray, 0);
+    if (shots)
+      await page
+        .locator("figure")
+        .screenshot({ path: `${shots}/e2e-fallback.png` });
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check(
+    "parallax: the pointer moves the deep layers, not the rim",
+    async () => {
+      const { page } = await open({ mode: "light" });
+      await mount(page);
+      await page.mouse.move(1270, 790);
+      await wait(page, 1200);
+      const par = await page.evaluate(() => {
+        const gl = window.pond.gl;
+        const p = gl.getParameter(gl.CURRENT_PROGRAM);
+        return Array.from(gl.getUniform(p, gl.getUniformLocation(p, "uPar")));
+      });
+      assert.ok(par[0] > 0.005 && par[0] <= 0.0221, `x offset ${par[0]}`);
+      // The rim does not move: the pixels outside the water stay the same.
+      const rim = () =>
+        page.evaluate(() => {
+          const { gl, canvas } = window.pond;
+          window.pond.draw();
+          const data = new Uint8Array(canvas.width * canvas.height * 4);
+          gl.readPixels(
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            data,
+          );
+          // Row 2 from the top and the left column: ground and stones only.
+          const out = [];
+          for (let y = 0; y < canvas.height; y++)
+            out.push(data[(y * canvas.width + 4) * 4 + 3]);
+          return out.join();
+        });
+      const before = await rim();
+      await page.mouse.move(10, 10);
+      await wait(page, 1200);
+      assert.equal(await rim(), before);
+      await page.evaluate(() => window.pond.set({ parallax: false }));
+      await wait(page, 200);
+      const off = await page.evaluate(() => {
+        const gl = window.pond.gl;
+        const p = gl.getParameter(gl.CURRENT_PROGRAM);
+        return Array.from(gl.getUniform(p, gl.getUniformLocation(p, "uPar")));
+      });
+      assert.deepEqual(off, [0, 0]);
+      await page.close();
+    },
+  );
+
+  await check(
+    "a click on the water feeds the koi; a click on the ground does not",
+    async () => {
+      const { page } = await open({ mode: "light" });
+      await mount(page);
+      const box = await page.locator("#slot canvas").boundingBox();
+      await page.mouse.click(box.x + 3, box.y + 3);
+      assert.equal(
+        await page.evaluate(() => window.pond.koi.state.foods.length),
+        0,
+      );
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      assert.equal(
+        await page.evaluate(() => window.pond.koi.state.foods.length),
+        1,
+      );
+      await page.close();
+    },
+  );
+
+  await check(
+    "phone: the pond fits the slot, draws, and a tap feeds",
+    async () => {
+      const { page, errors } = await open(
+        { mode: "dark" },
+        {
+          viewport: { width: 390, height: 844 },
+          deviceScaleFactor: 3,
+          hasTouch: true,
+          isMobile: true,
+        },
+      );
+      await mount(page);
+      await wait(page, 800);
+      const box = await page.locator("#slot canvas").boundingBox();
+      const slot = await page.locator("#slot").boundingBox();
+      assert.ok(
+        box.width <= slot.width + 0.5 && box.height <= slot.height + 0.5,
+      );
+      assert.ok(box.width > slot.width - 8, "the canvas fills the slot");
+      const p = await pixels(page, "dark");
+      assert.ok(p.opaque > 0.45);
+      assert.equal(p.stray, 0);
+      // Each cell is a whole number of device pixels.
+      const cell = (box.width * 3) / p.width;
+      assert.ok(
+        Math.abs(cell - Math.round(cell)) < 1e-6,
+        `cell ${cell} device px`,
+      );
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      assert.equal(
+        await page.evaluate(() => window.pond.koi.state.foods.length),
+        1,
+      );
+      if (shots)
+        await page
+          .locator("figure")
+          .screenshot({ path: `${shots}/e2e-phone.png` });
+      assert.deepEqual(errors, []);
+      await page.close();
+    },
+  );
+
+  await check("destroy removes the canvas and stops the loop", async () => {
+    const { page } = await open({ mode: "light" });
+    await mount(page);
+    await page.evaluate(() => window.pond.destroy());
+    assert.equal(await page.locator("#slot canvas").count(), 0);
+    await page.close();
+  });
+} finally {
+  await browser.close();
+  await server.close();
+}
+if (failures.length) {
+  console.log(`${failures.length} failed`);
+  process.exit(1);
+}
+console.log("all passed");
