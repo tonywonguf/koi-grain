@@ -2,7 +2,7 @@
 
 koi-grain shows a [git-koi](https://github.com/yalongwastaken/git-koi) in a web page, with grain and dither effects. git-koi draws a pixel-art koi from the public activity of a GitHub account. The languages of the account color the koi, the contributions grow it, the streaks mark it, and the last day sets how it swims. koi-grain puts that koi in an animated pond, where it swims on a smooth random path that does not repeat, and draws the pond through one of five effects: pixel, bayer, duotone, halftone and ascii. The look of the effects comes from the concepts of [grainrad.com](https://grainrad.com).
 
-[docs/ideas.md](docs/ideas.md) lists each idea of git-koi and where koi-grain uses it. [docs/motion.md](docs/motion.md) gives the motion model, its research and its measurements.
+[docs/ideas.md](docs/ideas.md) lists each idea of git-koi and where koi-grain uses it. [docs/pond.md](docs/pond.md) gives the koi pond for the personal site: a stone pond in the palette and the Bayer dither of the page, with its mount API, its decisions and its measurements. [docs/motion.md](docs/motion.md) gives the motion model, its research and its measurements.
 
 ## How it works
 
@@ -110,11 +110,16 @@ The renderer does these things by itself:
 - It draws only while the canvas is on the screen and the tab is visible. It draws on each screen refresh, or on each second refresh above 90 Hz.
 - If the browser has no WebGL2, it draws the still koi on a 2D canvas.
 
+### Use the koi pond on a page
+
+The pond module draws the koi in a small stone pond, in the five season tokens and the 8x8 Bayer dither of the page. Build it with `ESBUILD=/path/to/esbuild node scripts/build-pond.mjs`, copy `dist/pond/` and `web/koi/` to the site, and call `lazyPond(element, { base, palette, mode })` from `pond-loader.js`. [docs/pond.md](docs/pond.md) gives the options. The demo page is `web/pond.html`.
+
 ### Tests
 
 - `cargo test` makes sure that the packing, the palette and the bake are correct and deterministic. It also makes sure that the pose grid has the head at the center, the bend in the correct direction, and a stroke and a tail phase that change the pose.
 - `node --test tests/*.test.mjs` measures the motion model: the koi stays in view, the motion is smooth, the arcs are long, the path does not repeat, the U-turns start and end correctly, and the food rules are correct. It also tests the pose mix, the food blink and the random look. [docs/motion.md](docs/motion.md) gives the limits. The tests in `tests/loop.test.mjs` make sure that the loop path ends at its start pose, stays in the view, moves smoothly, never stops, and makes a whole number of tail beats. They also test the look of each day.
 - `node tests/profile.mjs` runs the profile script with a small size. It makes sure that the WebP and the GIF exist, that the report and the frame count are correct, and that the change from the last frame to the first frame is like the other frame changes.
+- `node --test tests/pond.test.mjs` tests the pond shape, the palette, the clock, the tail blend and the koi in the stone pond. `node tests/pond-e2e.mjs` tests the pond in headless Chromium. `node tests/motion-bench.mjs` and `node tests/pond-perf.mjs` give the motion and frame time measurements of [docs/pond.md](docs/pond.md).
 - `node tests/browser.mjs [SCREENSHOT_DIR]` opens the page in headless Chromium. It requires a non-empty frame for each effect, for reduced motion and for the fallback. It clicks the pond and requires a visible pellet, at most 3 pellets, and no pellets after their life. It reloads the page and requires a new effect on each load. It also measures the draw time and fails on a console error. Set `PLAYWRIGHT` to the folder of the `playwright-core` package if Node cannot find it.
 
 ## Credits
