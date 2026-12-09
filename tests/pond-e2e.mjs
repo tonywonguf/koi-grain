@@ -103,9 +103,19 @@ async function pixels(page) {
       const gl = window.pond.gl;
       window.pond.draw();
       data = new Uint8Array(canvas.width * canvas.height * 4);
-      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.readPixels(
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        data,
+      );
     } else {
-      data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      data = canvas
+        .getContext("2d")
+        .getImageData(0, 0, canvas.width, canvas.height).data;
     }
     let opaque = 0;
     let stray = 0;
@@ -114,7 +124,9 @@ async function pixels(page) {
       if (data[i + 3] === 0) continue;
       opaque++;
       const c = [data[i], data[i + 1], data[i + 2]];
-      const k = tokens.findIndex((t) => t.every((v, j) => Math.abs(v - c[j]) <= 1));
+      const k = tokens.findIndex((t) =>
+        t.every((v, j) => Math.abs(v - c[j]) <= 1),
+      );
       colors.set(k, (colors.get(k) ?? 0) + 1);
       if (data[i + 3] !== 255 || k < 0) stray++;
     }
@@ -212,7 +224,9 @@ try {
       const x0 = await page.evaluate(() => window.pond.koi.state.x);
       // The koi swims while the pond is on screen (wait for a step; a slow
       // software GL frame can take more than 100 ms).
-      await page.waitForFunction((x) => window.pond.koi.state.x !== x, x0, { timeout: 5000 });
+      await page.waitForFunction((x) => window.pond.koi.state.x !== x, x0, {
+        timeout: 5000,
+      });
       await page.evaluate(() => window.scrollTo(0, 0));
       await wait(page, 400);
       const c = await frames(page);
@@ -417,29 +431,52 @@ try {
   );
 
   // Pass 7: the seasonal detail, the flat stones and the rim option.
-  const SEASON_COLORS = { spring: [14, 15], summer: [18, 19, 20], autumn: [16, 17], winter: [21, 22] };
+  const SEASON_COLORS = {
+    spring: [14, 15],
+    summer: [18, 19, 20],
+    autumn: [16, 17],
+    winter: [21, 22],
+  };
   for (const [season, names] of Object.entries(SEASON_COLORS)) {
-    await check(`${season}: the seasonal detail is drawn in its own colors`, async () => {
-      const { page, errors } = await open({ mode: "light", season, rim: 0.075 });
-      await mount(page);
-      await wait(page, 600);
-      const p = await pixels(page);
-      assert.equal(p.stray, 0);
-      const n = names.reduce((sum, i) => sum + (p.counts[i] ?? 0), 0);
-      assert.ok(n >= 6, `${season}: ${n} cells of ${names}`);
-      // The other seasons are not drawn.
-      for (const [other, list] of Object.entries(SEASON_COLORS))
-        if (other !== season)
-          for (const i of list) {
-            // Some colors are shared (petal shade = leaf); only count the ones that differ.
-            const c = await page.evaluate((k) => window.pond.colors[k], i);
-            const mine = await page.evaluate((ks) => ks.map((k) => window.pond.colors[k].join()), names);
-            if (!mine.includes(c.join())) assert.equal(p.counts[i] ?? 0, 0, `${season} draws ${other} color ${i}`);
-          }
-      if (shots) await page.locator("figure").screenshot({ path: `${shots}/e2e-${season}.png` });
-      assert.deepEqual(errors, []);
-      await page.close();
-    });
+    await check(
+      `${season}: the seasonal detail is drawn in its own colors`,
+      async () => {
+        const { page, errors } = await open({
+          mode: "light",
+          season,
+          rim: 0.075,
+        });
+        await mount(page);
+        await wait(page, 600);
+        const p = await pixels(page);
+        assert.equal(p.stray, 0);
+        const n = names.reduce((sum, i) => sum + (p.counts[i] ?? 0), 0);
+        assert.ok(n >= 6, `${season}: ${n} cells of ${names}`);
+        // The other seasons are not drawn.
+        for (const [other, list] of Object.entries(SEASON_COLORS))
+          if (other !== season)
+            for (const i of list) {
+              // Some colors are shared (petal shade = leaf); only count the ones that differ.
+              const c = await page.evaluate((k) => window.pond.colors[k], i);
+              const mine = await page.evaluate(
+                (ks) => ks.map((k) => window.pond.colors[k].join()),
+                names,
+              );
+              if (!mine.includes(c.join()))
+                assert.equal(
+                  p.counts[i] ?? 0,
+                  0,
+                  `${season} draws ${other} color ${i}`,
+                );
+            }
+        if (shots)
+          await page
+            .locator("figure")
+            .screenshot({ path: `${shots}/e2e-${season}.png` });
+        assert.deepEqual(errors, []);
+        await page.close();
+      },
+    );
   }
 
   await check("set({season}) adds and removes the detail at once", async () => {
@@ -454,7 +491,9 @@ try {
     const base = (await pixels(page)).counts[first] ?? 0;
     const pad = async () => ((await pixels(page)).counts[first] ?? 0) - base;
     assert.equal(await pad(), 0);
-    await page.evaluate(() => window.pond.set({ season: "summer", still: true }));
+    await page.evaluate(() =>
+      window.pond.set({ season: "summer", still: true }),
+    );
     await page.evaluate(() => window.pond.set({ still: true }));
     const still0 = await pad();
     assert.ok(still0 > 6, `pad cells ${still0}`);
@@ -463,22 +502,119 @@ try {
     await page.close();
   });
 
-  await check("flat stones: a face, a 1 px highlight and a 1 px shadow; a thinner rim has fewer stone cells", async () => {
-    const stoneCells = async (rim) => {
-      const { page } = await open({ mode: "light", rim, still: true });
+  await check(
+    "flat stones: a face, a 1 px highlight and a 1 px shadow; a thinner rim has fewer stone cells",
+    async () => {
+      const stoneCells = async (rim) => {
+        const { page } = await open({ mode: "light", rim, still: true });
+        await mount(page);
+        const p = await pixels(page);
+        await page.close();
+        const n = (i) => p.counts[i] ?? 0;
+        assert.ok(n(6) > 20 && n(7) > 20, `highlight ${n(6)} shadow ${n(7)}`);
+        // The face is the largest stone color (no dither noise on it).
+        assert.ok(n(4) + n(5) > 2 * (n(6) + n(7)), `face ${n(4) + n(5)}`);
+        return n(4) + n(5) + n(6) + n(7) + n(8);
+      };
+      const thick = await stoneCells(0.15);
+      const thin = await stoneCells(0.075);
+      assert.ok(thin < thick * 0.65, `thin ${thin} thick ${thick}`);
+    },
+  );
+
+  await check(
+    "nibble: a pellet at the mouth gets a bite, the mouth shows a dark notch, then closes; the pellet shrinks and goes",
+    async () => {
+      const { page, errors } = await open({ mode: "light" });
       await mount(page);
-      const p = await pixels(page);
+      const r = await page.evaluate(() => {
+        const p = window.pond;
+        const outline = p.colors[13];
+        const at = ([x, y]) => {
+          const gl = p.gl;
+          const d = new Uint8Array(4);
+          gl.readPixels(
+            x,
+            p.canvas.height - 1 - y,
+            1,
+            1,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            d,
+          );
+          return [...d.slice(0, 3)].every(
+            (v, i) => Math.abs(v - outline[i]) <= 1,
+          );
+        };
+        const spot = () => {
+          const gl = p.gl;
+          const d = new Uint8Array(p.canvas.width * p.canvas.height * 4);
+          gl.readPixels(
+            0,
+            0,
+            p.canvas.width,
+            p.canvas.height,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            d,
+          );
+          let n = 0;
+          const c = p.colors[12];
+          for (let i = 0; i < d.length; i += 4)
+            if (
+              Math.abs(d[i] - c[0]) <= 1 &&
+              Math.abs(d[i + 1] - c[1]) <= 1 &&
+              Math.abs(d[i + 2] - c[2]) <= 1
+            )
+              n++;
+          return n;
+        };
+        p.stepAndDraw(0.5);
+        const m0 = p.mouth;
+        const closedNotch = at(m0.notch);
+        const before = spot();
+        p.feed(m0.x, m0.y);
+        p.koi.state.foods[0].born -= 1; // past the fade-in
+      p.stepAndDraw(0); // the pellet shows, no step yet
+        const whole = spot();
+        p.stepAndDraw(1 / 60);
+        const m1 = p.mouth;
+        const bites1 = p.koi.state.foods[0]?.bites ?? -1;
+        const openNotch = m1.open && at(m1.notch);
+        const bitten = spot();
+        p.stepAndDraw(0.1);
+        const m2 = p.mouth;
+        let gone = false;
+        for (let i = 0; i < 120 && !gone; i++) {
+          p.stepAndDraw(1 / 60);
+          gone = p.koi.state.foods.length === 0;
+        }
+        return {
+          closedNotch,
+          openNotch,
+          bites1,
+          open2: m2.open,
+          gone,
+          before,
+          whole,
+          bitten,
+        };
+      });
+      assert.equal(r.closedNotch, false, "no notch while the mouth is closed");
+      assert.equal(r.bites1, 1, "the first bite");
+      assert.equal(r.openNotch, true, "the open mouth shows as a dark notch");
+      assert.equal(r.open2, false, "the mouth closes");
+      // The pellet: 4 cells whole, 1 cell after the bite (koi spots may hide some).
+      assert.ok(
+        r.whole - r.before >= 1 && r.whole - r.before <= 4,
+        `whole pellet ${r.whole - r.before} cells`,
+      );
+      // The bitten size (1 cell) is a unit test of foodCells: koi spots share the color.
+      assert.ok(r.gone, "the second bite takes the pellet");
+      assert.deepEqual(errors, []);
       await page.close();
-      const n = (i) => p.counts[i] ?? 0;
-      assert.ok(n(6) > 20 && n(7) > 20, `highlight ${n(6)} shadow ${n(7)}`);
-      // The face is the largest stone color (no dither noise on it).
-      assert.ok(n(4) + n(5) > 2 * (n(6) + n(7)), `face ${n(4) + n(5)}`);
-      return n(4) + n(5) + n(6) + n(7) + n(8);
-    };
-    const thick = await stoneCells(0.15);
-    const thin = await stoneCells(0.075);
-    assert.ok(thin < thick * 0.65, `thin ${thin} thick ${thick}`);
-  });
+    },
+  );
 
   await check("destroy removes the canvas and stops the loop", async () => {
     const { page } = await open({ mode: "light" });

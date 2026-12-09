@@ -977,3 +977,11 @@ test("pondColors: the outline is the deep water scaled in OKLab, and the warm an
   assert.equal(padOf("#2f8f3f", "#3060d0"), "accent"); // green against blue
   assert.equal(padOf("#3060d0", "#2f8f3f"), "signal");
 });
+
+test("foodCells: a whole pellet is 2 x 2 cells, a bitten one 1 cell", async () => {
+  const { foodCells } = await import("../web/koi-pond.js");
+  assert.equal(foodCells({ bites: 0 }), 2);
+  assert.equal(foodCells({}), 2);
+  assert.equal(foodCells({ bites: 1 }), 1);
+  assert.equal(foodCells({ bites: 2 }), 1);
+});

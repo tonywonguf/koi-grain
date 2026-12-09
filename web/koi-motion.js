@@ -21,6 +21,26 @@ const STEP = 1 / 60;
 export const FOOD_LIFE = 8;
 /** The most pieces of food on the water at one time. */
 export const MAX_FOOD = 3;
+/** The mouth: this far ahead of the head point, in body lengths (the snout tip of the sprite). */
+export const MOUTH_AHEAD = 0.05;
+/** A bite needs the mouth this near to the pellet, in body lengths. */
+export const BITE_REACH = 0.1;
+/** Suction: a pellet this near to the mouth (body lengths) and in front of it drifts into the mouth. */
+export const SUCK_REACH = 0.45;
+/** Bites to eat one pellet: the first bite takes half of it. */
+export const BITES = 2;
+/** Seconds that the mouth stays open for one bite (2 to 3 frames at 60 Hz). */
+export const MOUTH_OPEN = 0.05;
+/** Seconds between two bites. */
+export const BITE_GAP = 0.16;
+
+/** The mouth point of a koi state: [x, y], MOUTH_AHEAD lengths in front of the head. */
+export function mouthPoint(state, length) {
+  return [
+    state.x + Math.cos(state.heading) * MOUTH_AHEAD * length,
+    state.y + Math.sin(state.heading) * MOUTH_AHEAD * length,
+  ];
+}
 
 /** A 32-bit hash of the given parts (FNV-1a), for seeds. */
 export function hashSeed(...parts) {
@@ -219,7 +239,8 @@ export function createKoi(options) {
     bend: 0,
     wallStrength: 0,
     food: null, // the piece of food that the koi swims to: the nearest one
-    foods: [], // all food on the water, oldest first: {x, y, born}
+    foods: [], // all food on the water, oldest first: {x, y, born, bites}
+    mouth: 0, // seconds that the mouth stays open (0: closed)
     turning: 0, // -1 or 1 while the koi makes a U-turn at the pond edge
     interest: null,
   };
@@ -230,6 +251,7 @@ export function createKoi(options) {
   let interestLeft = 0;
   let wallTime = 0;
   let pushOff = 0; // seconds left of the push-off stroke after a U-turn
+  let biteWait = 0; // seconds until the next bite can start
   let coastLeft = r.range(0.2, 1.5) * style.coast;
   const events = [];
 
@@ -379,10 +401,20 @@ export function createKoi(options) {
     state.food = best;
   }
 
+  // How near the mouth is to the food: 0 at 1.5 body lengths or more, 1 at the food.
+  function nearFood() {
+    if (!state.food) return 0;
+    const [mx, my] = mouthPoint(state, length);
+    const d = Math.hypot(state.food.x - mx, state.food.y - my);
+    return Math.max(0, 1 - d / (1.5 * length));
+  }
+
+  // The koi turns its mouth to the food, harder as it comes near.
   function seekTurn() {
     if (!state.food) return 0;
-    const bearing = Math.atan2(state.food.y - state.y, state.food.x - state.x);
-    return 1.6 * angleTo(state.heading, bearing);
+    const [mx, my] = mouthPoint(state, length);
+    const bearing = Math.atan2(state.food.y - my, state.food.x - mx);
+    return (1.6 + 4 * nearFood()) * angleTo(state.heading, bearing);
   }
 
   // Curiosity: now and then the koi takes an interest in a random place in the
@@ -441,7 +473,8 @@ export function createKoi(options) {
     const wall = wallTurn();
     const seek = seekTurn() + (state.food ? 0 : interestTurn(h));
     const calm = state.food ? 0.3 : 1 - Math.min(1, Math.abs(wall) / 1.5);
-    const limit = 1.2 + 1.6 * state.stroke + 1.4 * state.wallStrength;
+    const near = nearFood();
+    const limit = 1.2 + 1.6 * state.stroke + 1.4 * state.wallStrength + 2 * near;
     const target =
       flip !== 0
         ? flip
@@ -527,18 +560,39 @@ export function createKoi(options) {
     );
     state.bend += (bendTarget - state.bend) * Math.min(1, 3.5 * h);
 
-    if (
-      state.food &&
-      Math.hypot(state.food.x - state.x, state.food.y - state.y) < 0.35 * length
-    ) {
-      events.push({
-        type: "eat",
-        x: state.food.x,
-        y: state.food.y,
-        strength: 1,
-      });
-      state.foods = state.foods.filter((food) => food !== state.food);
-      state.food = null;
+    // Eating: the mouth must reach the pellet. Each bite opens the mouth for a
+    // few frames and takes a part of the pellet; the last bite removes it.
+    state.mouth = Math.max(0, state.mouth - h);
+    biteWait = Math.max(0, biteWait - h);
+    if (state.food) {
+      const [mx, my] = mouthPoint(state, length);
+      const food = state.food;
+      const dx = mx - food.x;
+      const dy = my - food.y;
+      const d = Math.hypot(dx, dy);
+      // Suction: a koi draws in water and the pellet with it, when the pellet is
+      // in front of the mouth (within 70 degrees of the heading).
+      const ahead = -(dx * Math.cos(state.heading) + dy * Math.sin(state.heading));
+      if (d < SUCK_REACH * length && ahead > d * 0.34) {
+        const pull = Math.min(1, 9 * h);
+        food.x += dx * pull;
+        food.y += dy * pull;
+      }
+    }
+    if (state.food && biteWait <= 0) {
+      const [mx, my] = mouthPoint(state, length);
+      if (Math.hypot(state.food.x - mx, state.food.y - my) < BITE_REACH * length) {
+        const food = state.food;
+        food.bites = (food.bites ?? 0) + 1;
+        state.mouth = MOUTH_OPEN;
+        biteWait = BITE_GAP;
+        const done = food.bites >= BITES;
+        events.push({ type: done ? "eat" : "bite", x: food.x, y: food.y, strength: done ? 1 : 0.5 });
+        if (done) {
+          state.foods = state.foods.filter((f) => f !== food);
+          state.food = null;
+        }
+      }
     }
     state.time += h;
   }
@@ -572,11 +626,12 @@ export function createKoi(options) {
       // Food in the outer band is moved in, where the koi can reach it.
       const band = Math.min(0.4 * length, 0.25 * Math.min(width, height));
       const food = boundary
-        ? { x, y, born: state.time }
+        ? { x, y, born: state.time, bites: 0 }
         : {
             x: Math.min(Math.max(x, band), width - band),
             y: Math.min(Math.max(y, band), height - band),
             born: state.time,
+            bites: 0,
           };
       if (boundary) keepIn(food, band);
       state.foods.push(food);

@@ -72,6 +72,8 @@ In a pond of less than 3 body lengths, the bursts are shorter, in proportion to 
 
 A click drops a piece of food. Each piece floats for 8 s. It fades in over 0.2 s, and blinks faster and faster in its last 2.5 s. The blink does not go below a quarter of full visibility. At most 3 pieces float at one time. A new piece removes the oldest piece. The koi swims to the nearest piece and eats it.
 
+The nibble (pass 8). The koi eats with its mouth point (`mouthPoint`), 0.05 body lengths in front of the head. The koi turns its mouth to the pellet, and it turns harder when the pellet is near. When the pellet is in front of the mouth (within 70 degrees of the heading) and nearer than 0.45 body lengths, suction pulls the pellet to the mouth. A bite occurs only when the mouth point is within 0.1 body lengths of the pellet. Each bite opens the mouth for 0.05 s (2 to 3 frames), and the next bite can occur after 0.16 s. The pellet is 2 x 2 pond cells. After the first bite it is 1 cell. The second bite removes it. The pond draws a 1-cell notch in the head while the mouth is open, and a small ripple for each bite. In a simulation of 60 meals, 59 pellets were eaten (median 1.43 s).
+
 ## Smooth frames
 
 The first renderer had three causes of jumps:
@@ -139,6 +141,7 @@ A mutation test changes one operator or one constant in the code and runs the te
 | `src/lib.rs`, swim code | cargo-mutants | 19 of 23 killed (83 percent). |
 | `web/koi-motion.js`, lines changed for the U-turn, food and small ponds | A script that mutates each changed line | 86 of 94 killed (91.5 percent). |
 | `web/koi-grain.js`, the pose mix, food blink, sample pitch and random look | The same script | 88 of 90 killed (97.8 percent). |
+| `web/koi-motion.js`, lines changed for the nibble (pass 8) | The same script | 92 of 112 killed (82.1 percent). The survivors are tuning values (mouth distance, reach, open time, turn gains), equal boundaries (`<` to `<=`), a cap that a step of 1/60 s never reaches, and the food of a stone pond, which the motion tests do not use. |
 
 The JS survivors are of two types:
 

@@ -3,9 +3,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BITES,
+  BITE_GAP,
+  BITE_REACH,
   FOOD_LIFE,
   MAX_FOOD,
+  MOUTH_AHEAD,
+  MOUTH_OPEN,
   STYLES,
+  SUCK_REACH,
+  mouthPoint,
   angleTo,
   createKoi,
   hashSeed,
@@ -284,7 +291,11 @@ test("food: the koi turns, swims to it, eats it and rises", () => {
     eaten = koi.drain().find((event) => event.type === "eat");
   }
   assert.ok(eaten, "the koi ate the food within 20 s");
-  assert.deepEqual([eaten.x, eaten.y], [target.x, target.y]);
+  // Suction draws the pellet a little way into the mouth before the last bite.
+  assert.ok(
+    Math.hypot(eaten.x - target.x, eaten.y - target.y) <= SUCK_REACH * LENGTH,
+    `eaten at ${eaten.x},${eaten.y}`,
+  );
   assert.equal(koi.state.food, null);
   assert.ok(shallowest < 0.4, `the koi rose to depth ${shallowest}`);
 });
@@ -745,4 +756,150 @@ test("pickLook takes the last item when rand gives its upper limit", () => {
 test("the food pellet is small: its radius is 0.022 body lengths", () => {
   assert.equal(FOOD_RADIUS, 0.022);
   assert.ok(foodUniform([{ x: 0, y: 0, born: 0 }], 1, LENGTH)[2] < 0.03 * LENGTH);
+});
+
+// --- Pass 8: the nibble ---
+
+test("mouthPoint is MOUTH_AHEAD body lengths in front of the head", () => {
+  const [x, y] = mouthPoint({ x: 10, y: 20, heading: Math.PI / 2 }, 200);
+  assert.ok(Math.abs(x - 10) < 1e-9 && Math.abs(y - (20 + MOUTH_AHEAD * 200)) < 1e-9, `${x},${y}`);
+  const [x2, y2] = mouthPoint({ x: 0, y: 0, heading: Math.PI }, 100);
+  assert.ok(Math.abs(x2 + MOUTH_AHEAD * 100) < 1e-9 && Math.abs(y2) < 1e-9);
+});
+
+test("a pellet goes only when the mouth point is within BITE_REACH, after BITES bites with the mouth open", () => {
+  let meals = 0;
+  for (const behavior of Object.keys(STYLES))
+    for (let seed = 1; seed <= 6; seed++) {
+      const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed, pathSeed: seed * 3, behavior });
+      koi.step(1);
+      koi.drain();
+      koi.feed(koi.state.x < 505 ? 800 : 200, 160 + seed * 20);
+      const food = koi.state.foods[0];
+      let lastBite = -1;
+      for (let i = 0; i < 20 * 60 && koi.state.foods.length; i++) {
+        koi.step(1 / 60);
+        const events = koi.drain().filter((e) => e.type === "bite" || e.type === "eat");
+        if (koi.state.time - food.born >= FOOD_LIFE - 1e-9) break;
+        if (!events.length) {
+          // No bite: the pellet is still there, whole or bitten.
+          assert.ok(koi.state.foods.includes(food), `${behavior} ${seed}: gone with no bite`);
+          continue;
+        }
+        const [mx, my] = mouthPoint(koi.state, LENGTH);
+        for (const e of events) {
+          assert.ok(Math.hypot(e.x - mx, e.y - my) < BITE_REACH * LENGTH, `${behavior} ${seed}: ${e.type} at mouth distance ${Math.hypot(e.x - mx, e.y - my)}`);
+          assert.ok(koi.state.mouth > 0 && koi.state.mouth <= MOUTH_OPEN, "the mouth opens for the bite");
+          if (lastBite >= 0) assert.ok(koi.state.time - lastBite >= BITE_GAP - 1e-9, "bites are apart");
+          lastBite = koi.state.time;
+          assert.equal(e.type === "eat", food.bites >= BITES);
+          assert.equal(koi.state.foods.includes(food), e.type === "bite");
+          if (e.type === "eat") meals++;
+        }
+      }
+    }
+  assert.ok(meals >= 20, `${meals} meals`);
+});
+
+test("the mouth closes MOUTH_OPEN seconds after a bite", () => {
+  const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed: 2, pathSeed: 5, behavior: "cruise" });
+  koi.step(1);
+  const [mx, my] = mouthPoint(koi.state, LENGTH);
+  koi.feed(mx, my);
+  koi.drain();
+  koi.step(1 / 60);
+  assert.equal(koi.drain().find((e) => e.type !== "stroke")?.type, "bite");
+  assert.equal(koi.state.foods[0].bites, 1);
+  assert.ok(koi.state.mouth > 0);
+  for (let t = 0; t < MOUTH_OPEN + 1 / 60; t += 1 / 60) koi.step(1 / 60);
+  assert.equal(koi.state.mouth, 0);
+});
+
+test("suction pulls a pellet in front of the mouth, not one behind the head", () => {
+  const make = () => createKoi({ width: 1010, height: 442, length: LENGTH, seed: 4, pathSeed: 9, behavior: "deep-rest" });
+  const front = make();
+  front.step(1);
+  const s = front.state;
+  const c = Math.cos(s.heading), n = Math.sin(s.heading);
+  const [mx, my] = mouthPoint(s, LENGTH);
+  const fx = mx + c * 0.25 * LENGTH, fy = my + n * 0.25 * LENGTH;
+  front.feed(fx, fy);
+  const before = Math.hypot(front.state.foods[0].x - mx, front.state.foods[0].y - my);
+  front.step(1 / 60);
+  const [mx2, my2] = mouthPoint(front.state, LENGTH);
+  const pellet = front.state.foods[0] ?? { x: mx2, y: my2 };
+  assert.ok(Math.hypot(pellet.x - mx2, pellet.y - my2) < before, "the pellet moves toward the mouth");
+  const back = make();
+  back.step(1);
+  const b = back.state;
+  const bx = b.x - Math.cos(b.heading) * 0.2 * LENGTH, by = b.y - Math.sin(b.heading) * 0.2 * LENGTH;
+  back.feed(bx, by);
+  back.step(1 / 60);
+  assert.deepEqual([back.state.foods[0].x, back.state.foods[0].y], [bx, by]);
+});
+
+test("a fresh koi has a shut mouth, and a new pellet has no bites", () => {
+  const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed: 3, pathSeed: 4, behavior: "cruise" });
+  assert.equal(koi.state.mouth, 0);
+  koi.step(1);
+  koi.feed(500, 220);
+  assert.equal(koi.state.foods[0].bites, 0);
+});
+
+test("the first bite is a 'bite' (strength 0.5) at the pellet; the last is an 'eat' (strength 1) that removes it", () => {
+  const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed: 2, pathSeed: 5, behavior: "deep-rest" });
+  koi.step(1);
+  const [mx, my] = mouthPoint(koi.state, LENGTH);
+  koi.feed(mx, my);
+  const food = koi.state.foods[0];
+  koi.drain();
+  const seen = [];
+  for (let i = 0; i < 120 && koi.state.foods.length; i++) {
+    koi.step(1 / 60);
+    for (const e of koi.drain()) if (e.type === "bite" || e.type === "eat") seen.push({ ...e, bites: food.bites, x0: food.x, y0: food.y });
+  }
+  assert.equal(seen.length, BITES);
+  seen.forEach((e, i) => {
+    assert.equal(e.bites, i + 1);
+    assert.equal(e.type, i + 1 === BITES ? "eat" : "bite");
+    assert.equal(e.strength, i + 1 === BITES ? 1 : 0.5);
+    assert.deepEqual([e.x, e.y], [e.x0, e.y0]);
+  });
+  assert.equal(koi.state.foods.length, 0);
+  assert.equal(koi.state.food, null);
+});
+
+test("suction reaches 70 degrees off the heading, not 80", () => {
+  const pulled = (deg) => {
+    const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed: 4, pathSeed: 9, behavior: "deep-rest" });
+    koi.step(1);
+    const s = koi.state;
+    const [mx, my] = mouthPoint(s, LENGTH);
+    const a = s.heading + (deg * Math.PI) / 180;
+    const fx = mx + Math.cos(a) * 0.3 * LENGTH, fy = my + Math.sin(a) * 0.3 * LENGTH;
+    koi.feed(fx, fy);
+    const f = koi.state.foods[0];
+    const [x0, y0] = [f.x, f.y];
+    koi.step(1 / 60);
+    return Math.hypot(f.x - x0, f.y - y0) > 1e-6;
+  };
+  assert.equal(pulled(50), true);
+  assert.equal(pulled(-60), true);
+  assert.equal(pulled(80), false);
+});
+
+test("the koi turns its mouth to food harder when the food is near", () => {
+  const turn = (dist) => {
+    const koi = createKoi({ width: 1010, height: 442, length: LENGTH, seed: 4, pathSeed: 9, behavior: "deep-rest" });
+    koi.step(1);
+    const s = koi.state;
+    const [mx, my] = mouthPoint(s, LENGTH);
+    const a = s.heading + 0.9;
+    koi.feed(mx + Math.cos(a) * dist * LENGTH, my + Math.sin(a) * dist * LENGTH);
+    const h0 = s.heading;
+    for (let i = 0; i < 40; i++) koi.step(1 / 60);
+    return Math.abs(angleTo(h0, s.heading));
+  };
+  const near = turn(0.6), far = turn(2.2);
+  assert.ok(near > far * 1.25, `near ${near} far ${far}`);
 });

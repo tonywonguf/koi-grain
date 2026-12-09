@@ -9,7 +9,7 @@
 // (pondColors in pond-frame.js), which come from the five palette tokens.
 // docs/pond.md gives the design, the mount API and the measurements.
 
-import { FOOD_LIFE, MAX_FOOD, createKoi, hashSeed } from "./koi-motion.js";
+import { BITES, FOOD_LIFE, MAX_FOOD, MOUTH_AHEAD, createKoi, hashSeed } from "./koi-motion.js";
 import {
   MAX_STONES,
   fitPond,
@@ -87,7 +87,8 @@ uniform vec3 uBody;       // texels per unit, body curvature per texel, depth
 uniform vec2 uPar;        // parallax offset of the deepest layer, in units
 uniform float uTime;
 uniform vec4 uRipples[8]; // x, y (unit), start time, strength
-uniform vec4 uFood[3];    // x, y (unit), radius (unit), visibility
+uniform vec4 uFood[3];    // x, y (unit), size in cells (2 whole, 1 bitten), visibility
+uniform vec3 uMouth;      // the mouth point x, y (unit), 1 while the mouth is open
 uniform int uSeason;      // 0 none, 1 spring, 2 summer, 3 autumn, 4 winter
 uniform vec4 uFloat[${MAX_FLOAT}]; // x, y (unit), angle, size (unit; 0 = none)
 out vec4 outColor;
@@ -313,7 +314,12 @@ void main() {
   // The koi, with a 1 px outline.
   vec2 ku = u - uPar;
   vec4 k = koiAt(ku);
-  if (k.a > 0.5) color = koiInk(k.rgb / k.a);
+  if (k.a > 0.5) {
+    color = koiInk(k.rgb / k.a);
+    // The open mouth: a 1-cell dark notch at the snout tip, for 2 to 3 frames.
+    if (uMouth.z > 0.5 && length(ku - (uMouth.xy - uKoi.zw * cell * 1.5)) < cell * 0.75)
+      color = uCol[OUTLINE];
+  }
   else if (max(max(koiAt(ku + vec2(cell, 0.0)).a, koiAt(ku - vec2(cell, 0.0)).a),
                max(koiAt(ku + vec2(0.0, cell)).a, koiAt(ku - vec2(0.0, cell)).a)) > 0.5)
     color = uCol[OUTLINE];
@@ -328,14 +334,14 @@ void main() {
   int fl = floater(u - uPar * 0.4, cell);
   if (fl >= 0) color = uCol[fl];
 
-  // Food floats on the surface, above the koi.
+  // Food floats on the surface, above the koi: a small pellet of 2 x 2 cells
+  // (1 cell after the first bite), with a 1-cell drop shadow down and right.
   for (int i = 0; i < 3; i++) {
     vec4 fd = uFood[i];
-    if (fd.w <= 0.0) continue;
-    float dist = length(u - uPar * 0.4 - fd.xy);
-    float r = max(fd.z, cell * 0.9);
-    if (dist < r && fd.w > 0.5) color = uCol[KOI_SPOT];
-    else if (dist < r + cell && fd.w > 0.5) color = uCol[OUTLINE];
+    if (fd.w <= 0.5) continue;
+    vec2 pc = floor((u - uPar * 0.4 - fd.xy) / cell + fd.z * 0.5);
+    if (pc.x >= 0.0 && pc.y >= 0.0 && pc.x < fd.z && pc.y < fd.z) color = uCol[KOI_SPOT];
+    else if (pc.x >= 1.0 && pc.y >= 1.0 && pc.x <= fd.z && pc.y <= fd.z && !shade) color = uCol[DEEP];
   }
   outColor = vec4(color, 1.0);
 }`;
@@ -364,8 +370,8 @@ async function loadImage(url) {
 /** The koi length in units (the long semi-axis of the rim is 1). The koi is the
  * hero of the pond: 0.82 units, about 1.7 times the old 0.48. */
 export const KOI_LENGTH = 0.82;
-/** The radius of a food pellet, in body lengths. */
-const FOOD_RADIUS = 0.03;
+/** The pellet size in cells: 2 when whole, 1 after the first bite. */
+export const foodCells = (food) => ((food.bites ?? 0) * 2 >= BITES ? 1 : 2);
 
 /**
  * Mount a koi pond in `element` (a block with a size, for example
@@ -557,7 +563,7 @@ export async function mountPond(element, options = {}) {
   gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const U = {};
   const names =
-    "uRes uFit uRot uHarm uShape uWallInfo uStones uTones uStoneN uTheta0 uCol uSeason uFloat uSheet uRect uOff uMix uKoi uBody uPar uTime uRipples uFood";
+    "uRes uFit uRot uHarm uShape uWallInfo uStones uTones uStoneN uTheta0 uCol uSeason uFloat uSheet uRect uOff uMix uKoi uBody uPar uTime uRipples uFood uMouth";
   for (const name of names.split(" "))
     U[name] = gl.getUniformLocation(program, name);
 
@@ -615,7 +621,9 @@ export async function mountPond(element, options = {}) {
   function handleEvents() {
     for (const event of koi.drain()) {
       const s = koi.state;
-      if (event.type === "eat") addRipple(...toUnit(event.x, event.y), 0.9);
+      // A bite leaves a tiny ring at the pellet; the last bite a little more.
+      if (event.type === "eat" || event.type === "bite")
+        addRipple(...toUnit(event.x, event.y), event.type === "eat" ? 0.5 : 0.3);
       // A tail stroke near the surface leaves a small ring in the wake.
       else if (s.depth < 0.6)
         addRipple(
@@ -721,6 +729,11 @@ export async function mountPond(element, options = {}) {
     gl.uniform1f(U.uTime, still() ? 7.0 : time * opts.waterSpeed);
     gl.uniform4fv(U.uRipples, ripples);
     gl.uniform4fv(U.uFood, foodUniform(koi.state, lengthTexels, toUnit));
+    const mouthAt = toUnit(
+      p.x + Math.cos(p.heading) * MOUTH_AHEAD * lengthTexels,
+      p.y + Math.sin(p.heading) * MOUTH_AHEAD * lengthTexels,
+    );
+    gl.uniform3f(U.uMouth, mouthAt[0], mouthAt[1], !still() && koi.state.mouth > 0 ? 1 : 0);
     gl.uniform1i(U.uSeason, seasonIndex(opts.season));
     gl.uniform4fv(
       U.uFloat,
@@ -833,6 +846,27 @@ export async function mountPond(element, options = {}) {
       draw();
       wake();
     },
+    /**
+     * The mouth for tests: the mouth point in units, open or not, and the canvas
+     * cell (left top origin) of the dark notch that shows an open mouth.
+     */
+    get mouth() {
+      const view = layout();
+      const s = koi.state;
+      const [x, y] = toUnit(
+        s.x + Math.cos(s.heading) * MOUTH_AHEAD * lengthTexels,
+        s.y + Math.sin(s.heading) * MOUTH_AHEAD * lengthTexels,
+      );
+      const c = 1 / view.scale;
+      const nx = x - Math.cos(s.heading) * c * 1.5;
+      const ny = y - Math.sin(s.heading) * c * 1.5;
+      return {
+        x,
+        y,
+        open: s.mouth > 0,
+        notch: [Math.floor(nx * view.scale + view.cx), Math.floor(ny * view.scale + view.cy)],
+      };
+    },
     /** Advance the koi by `seconds` and draw, with no clock (for tests). */
     stepAndDraw(seconds) {
       pose = advance(seconds);
@@ -875,7 +909,7 @@ function foodUniform(state, lengthTexels, toUnit) {
       [
         x,
         y,
-        FOOD_RADIUS * KOI_LENGTH,
+        foodCells(food),
         Math.max(0, visible),
       ],
       index * 4,
