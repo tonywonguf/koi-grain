@@ -44,3 +44,9 @@ test("the jobs that run packages keep no token in the checkout", () => {
     assert.equal(without.length, checkouts, name);
   }
 });
+
+test("each action has a fixed commit", () => {
+  const actions = [...workflow.matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+  assert.ok(actions.length > 0);
+  for (const action of actions) assert.match(action, /@[0-9a-f]{40}$/);
+});
