@@ -50,3 +50,10 @@ test("each action has a fixed commit", () => {
   assert.ok(actions.length > 0);
   for (const action of actions) assert.match(action, /@[0-9a-f]{40}$/);
 });
+
+test("the job that can write unpacks artifacts only inside their folder", () => {
+  // download-artifact before v7 follows ".." in the middle of a file name.
+  const majors = [...jobs.publish.matchAll(/download-artifact@\S+ # v(\d+)/g)].map((m) => +m[1]);
+  assert.equal(majors.length, 2);
+  for (const major of majors) assert.ok(major >= 7, `v${major}`);
+});
