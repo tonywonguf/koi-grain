@@ -1,6 +1,9 @@
 # Nightly koi: collect the public snapshot of the account, bake new sheets and
 # commit them when they change. git-koi refreshes its koi at the same time.
-# A pull request run does all steps except the commit. It is the end-to-end test.
+# A pull request run does the jobs "bake" and "animation", but not "publish". After a
+# change to "publish", start the workflow one time by hand.
+# The jobs "bake" and "animation" run packages of other people, so they can only
+# read. Only the job "publish" can write, and it installs and builds nothing.
 name: nightly koi
 
 on:
@@ -10,7 +13,7 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: nightly-koi-${{ github.ref }}
@@ -25,15 +28,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install the tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick jq ffmpeg
+          sudo apt-get install -y -qq imagemagick jq
           rustup toolchain install stable --profile minimal
-          # The profile animation uses Playwright with the Google Chrome of the runner.
-          npm install --no-save --no-package-lock playwright-core@1.55.0
           # Ubuntu ships ImageMagick 6 with the command name "convert". bake.sh calls "magick".
           if ! command -v magick >/dev/null; then
             mkdir -p "$HOME/bin"
@@ -42,7 +45,7 @@ jobs:
             echo "$HOME/bin" >> "$GITHUB_PATH"
           fi
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -75,18 +78,35 @@ jobs:
           jq -e '.bodies | length == 6' web/koi/koi.json >/dev/null
           git status --short web/
 
-      - name: Commit the new koi
-        if: github.event_name != 'pull_request'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: koi
+          path: |
+            web/koi
+            web/snapshot.json
+          if-no-files-found: error
+          retention-days: 1
+
+  animation:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: koi
+          path: web
+
+      - name: Install the tools
         run: |
-          if git diff --quiet -- web/; then
-            echo "The koi did not change."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add web/
-          git commit -m "Bake the koi of $(date -u +%F)"
-          git push
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq ffmpeg
+          # The profile animation uses Playwright with the Google Chrome of the runner.
+          npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.55.0
 
       - name: Render the profile animation
         env:
@@ -103,13 +123,61 @@ jobs:
           CHROMIUM: /usr/bin/google-chrome
         run: node tests/profile.mjs
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: profile
+          path: |
+            profile/koi.webp
+            profile/koi.webp.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [bake, animation]
+    # A failed animation does not stop the commit of the new koi.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.bake.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: koi
+          path: ${{ runner.temp }}/koi
+
+      # Only the known files go in the commit.
+      - name: Commit the new koi
+        run: |
+          cp -P "$RUNNER_TEMP/koi/snapshot.json" web/
+          for file in koi.json NOTICE.txt git-koi-LICENSE.txt {white,black,asagi,tea,gold,platinum}-swim.{webp,json}; do
+            cp -P "$RUNNER_TEMP/koi/koi/$file" web/koi/
+          done
+          if git diff --quiet -- web/; then
+            echo "The koi did not change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add web/
+          git commit -m "Bake the koi of $(date -u +%F)"
+          git push
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: needs.animation.result == 'success'
+        with:
+          name: profile
+          path: ${{ runner.temp }}/profile
+
       # The profile repository keeps the animation on its own branch "koi", with
       # one commit only. The push replaces that commit each night, so the history
       # of the profile repository does not grow. The README shows the image from
       # that branch. The push uses a deploy key of the profile repository. Without
       # the secret PROFILE_DEPLOY_KEY, the step does nothing.
       - name: Publish the animation to the profile
-        if: github.event_name != 'pull_request'
+        if: needs.animation.result == 'success'
         env:
           DEPLOY_KEY: ${{ secrets.PROFILE_DEPLOY_KEY }}
         run: |
@@ -121,7 +189,9 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > "$key"
           chmod 600 "$key"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          cd profile
+          mkdir "$RUNNER_TEMP/push"
+          cd "$RUNNER_TEMP/push"
+          cp -P "$RUNNER_TEMP/profile/koi.webp" "$RUNNER_TEMP/profile/koi.webp.json" .
           git init -q -b koi
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"

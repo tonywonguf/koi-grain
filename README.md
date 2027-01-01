@@ -62,11 +62,13 @@ The workflow `.github/workflows/nightly.yml` makes a new koi each day at 00:20 U
 1. It runs `cargo test` and the node tests. If a test fails, the workflow stops before the bake.
 2. It collects the public snapshot of the account with the token of the workflow. You do not have to add a secret.
 3. It bakes all six bodies with `scripts/bake.sh` and makes sure that each body has its sheet and its manifest.
-4. If the koi changed, it commits the files in `web/` to `main`. If the koi did not change, it makes no commit.
-5. It renders the profile animation of the day (see the next section).
+4. It renders the profile animation of the day (see the next section).
+5. If the koi changed, it commits the files in `web/` to `main`. If the koi did not change, it makes no commit. A failed animation does not stop this commit.
 6. It pushes the animation to the branch `koi` of the profile repository `tonywonguf/tonywonguf`. This step needs the secret `PROFILE_DEPLOY_KEY`. If the secret is not set, the step does nothing.
 
-To start the workflow at a different time, run `gh workflow run nightly.yml`. On a pull request, the workflow runs the same steps but does not commit.
+The jobs `bake` (steps 1 to 3) and `animation` (step 4) can only read. The job `publish` (steps 5 and 6) can write.
+
+To start the workflow at a different time, run `gh workflow run nightly.yml`. On a pull request, the job `publish` does not run. Thus, after a change to that job, start the workflow one time by hand.
 
 ### Profile animation
 
